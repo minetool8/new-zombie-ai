@@ -1,0 +1,135 @@
+package com.example.zombieai.ai;
+
+import com.example.zombieai.config.ZombieAIConfig;
+import com.example.zombieai.net.HitReactPacket;
+import com.example.zombieai.net.ZombieNet;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Where a hit lands. One place decides it, for two things:
+ *  - the hit reaction (client animation): head / shoulders / torso knock the upper body in the direction of the hit;
+ *  - head-only health ({@link HeadHealth}): only a hit on the head counts against the zombie's health.
+ *
+ * The hit point is the projectile's entry point into the hitbox (bullets, arrows) or where the attacker's line of
+ * sight meets it (melee, hitscan guns); the height inside the hitbox gives the zone.
+ * Hits to the legs have no reaction any more (the fall / crawl system is gone).
+ */
+public final class HitReaction {
+    private HitReaction() {}
+
+    /** Where a hit landed, relative to the zombie. */
+    public record Hit(double h, double dF, double dR, double lateral) {
+        /** True when the hit was on the head. */
+        public boolean head(Mob mob) {
+            return h >= HeadHealth.headStart(mob);
+        }
+    }
+
+    /**
+     * Works out where a located hit (projectile, melee, hitscan) landed.
+     * @return null when the damage has no place on the body (fire, explosion, drowning, fall, magic...)
+     */
+    public static Hit locate(Mob mob, DamageSource src) {
+        if (!(mob.level() instanceof ServerLevel)) return null;
+        if (src.is(DamageTypeTags.IS_EXPLOSION) || src.is(DamageTypeTags.IS_FIRE) || src.is(DamageTypeTags.IS_DROWNING)
+                || src.is(DamageTypeTags.IS_FALL) || src.is(DamageTypeTags.IS_FREEZING) || src.is(DamageTypeTags.WITCH_RESISTANT_TO)) {
+            return null;
+        }
+        Entity direct = src.getDirectEntity();
+        Entity owner = src.getEntity();
+        boolean projectile = direct instanceof Projectile;
+        boolean melee = owner instanceof LivingEntity && (direct == owner || direct == null);
+        if (!projectile && !melee) return null;   // thorns, magic clouds, TNT...: no place on the body
+
+        AABB box = mob.getBoundingBox();
+        Vec3 hit;
+        Vec3 dir;
+        if (projectile) {
+            Projectile proj = (Projectile) direct;
+            Vec3 v = proj.getDeltaMovement();
+            Vec3 p = proj.position();
+            if (v.lengthSqr() > 1.0E-6) {
+                dir = v.normalize();
+            } else if (owner != null) {
+                dir = mob.position().subtract(owner.position()).normalize();
+            } else {
+                dir = mob.getLookAngle();
+            }
+            hit = box.inflate(0.1).clip(p.subtract(dir.scale(2.5)), p.add(dir.scale(1.5))).orElse(p);
+        } else {
+            LivingEntity attacker = (LivingEntity) owner;
+            Vec3 eye = attacker.getEyePosition();
+            Vec3 look = attacker.getLookAngle();
+            hit = box.inflate(0.05).clip(eye, eye.add(look.scale(8.0))).orElse(null);
+            Vec3 flat = mob.position().subtract(attacker.position());
+            dir = new Vec3(flat.x, 0.0, flat.z);
+            if (dir.lengthSqr() < 1.0E-6) dir = new Vec3(look.x, 0.0, look.z);
+            if (hit == null) {
+                // The ray missed (area attack, sweep) or the attacker's eye is inside the box.
+                hit = box.contains(eye) ? eye : new Vec3(mob.getX(), mob.getY() + mob.getBbHeight() * 0.6, mob.getZ());
+            }
+        }
+
+        double h = (hit.y - mob.getY()) / Math.max(0.1, mob.getBbHeight());
+        double fx = dir.x;
+        double fz = dir.z;
+        double len = Math.sqrt(fx * fx + fz * fz);
+        if (len < 1.0E-6) {
+            fx = 0.0;
+            fz = 0.0;
+        } else {
+            fx /= len;
+            fz /= len;
+        }
+        double rad = Math.toRadians(mob.yBodyRot);
+        double forwardX = -Math.sin(rad), forwardZ = Math.cos(rad);   // the way the zombie faces
+        double rightX = -Math.cos(rad), rightZ = -Math.sin(rad);      // its right hand
+        double dF = fx * forwardX + fz * forwardZ;                    // < 0: the hit travels toward its back (shot from the front)
+        double dR = fx * rightX + fz * rightZ;
+        double lateral = (hit.x - mob.getX()) * rightX + (hit.z - mob.getZ()) * rightZ;   // > 0: right side was hit
+        return new Hit(h, dF, dR, lateral);
+    }
+
+    /** Plays the knock animation for a located hit (head / shoulders / torso). Legs: nothing. */
+    public static void react(Mob mob, Hit hit, float amount) {
+        if (!ZombieAIConfig.HIT_REACT_ENABLED.get() || hit == null || amount <= 0.0F || !ZombieScale.applies(mob)) return;
+        PerceptionGoal g = PerceptionGoal.of(mob);
+        if (g == null || g.isScreaming()) return;
+        apply(mob, hit.h(), hit.dF(), hit.dR(), hit.lateral(), amount);
+    }
+
+    /**
+     * @param h       height of the hit inside the hitbox, 0 = feet, 1 = top of the head
+     * @param dF      direction of the hit along the zombie's facing (-1: shot from the front, +1: from behind)
+     * @param dR      direction of the hit toward the zombie's right
+     * @param lateral which side was hit (> 0 right, < 0 left)
+     */
+    public static void apply(Mob mob, double h, double dF, double dR, double lateral, float amount) {
+        PerceptionGoal g = PerceptionGoal.of(mob);
+        if (g == null || g.isScreaming()) return;
+        if (h < 0.42) return;   // legs: no reaction
+
+        boolean head = h >= 0.78;
+        boolean shoulder = !head && h >= 0.58;
+        double strength = Math.max(0.6, Math.min(1.6, 0.6 + amount / 10.0)) * ZombieAIConfig.HIT_REACT_STRENGTH.get();
+        double side = Math.abs(lateral) > 0.08 ? Math.signum(lateral) : 0.0;
+
+        double pitchBack = -dF * (head ? 40.0 : 28.0) * strength;
+        double rollRight = dR * 22.0 * strength + side * (shoulder ? 14.0 : 6.0) * strength;
+        double twistBack = side * -dF * (shoulder ? 26.0 : 14.0) * strength;
+        ZombieNet.sendToTracking(mob, new HitReactPacket(mob.getId(), HitReactPacket.KIND_RECOIL,
+                (float) clamp(pitchBack), (float) clamp(rollRight), (float) clamp(twistBack)));
+    }
+
+    private static double clamp(double v) {
+        return Math.max(-45.0, Math.min(45.0, v));
+    }
+}
