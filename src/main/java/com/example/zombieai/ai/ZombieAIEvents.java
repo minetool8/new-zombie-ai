@@ -271,6 +271,13 @@ public final class ZombieAIEvents {
         HitReaction.Hit hit = HitReaction.locate(mob, event.getSource());
         HitReaction.react(mob, hit, original);          // the knock animation plays for body hits too
         HeadHealth.filter(event, mob, hit);             // body hits do no damage
+        if (ZombieAIConfig.HIT_DEBUG.get() && event.getSource().getEntity() instanceof ServerPlayer sp) {
+            net.minecraft.world.damagesource.DamageSource ds = event.getSource();
+            sp.sendSystemMessage(net.minecraft.network.chat.Component.literal("[zombieai] type=" + ds.getMsgId()
+                    + " direct=" + (ds.getDirectEntity() == null ? "none" : ds.getDirectEntity().getClass().getSimpleName())
+                    + " zone=" + (hit == null ? "NO PLACE (counted as head)" : String.format("h=%.2f %s", hit.h(), hit.head(mob) ? "HEAD" : "BODY"))
+                    + " dmg " + original + " -> " + event.getAmount()));
+        }
         PerceptionGoal g = PerceptionGoal.of(mob);
         if (g != null) {
             g.addAggression(event.getAmount());   // aggression meter (only real damage counts)

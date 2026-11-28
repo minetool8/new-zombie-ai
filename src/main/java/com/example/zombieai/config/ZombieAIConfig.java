@@ -65,6 +65,7 @@ public final class ZombieAIConfig {
     public static final ForgeConfigSpec.BooleanValue HIT_REACT_ENABLED;
     public static final ForgeConfigSpec.DoubleValue HIT_REACT_STRENGTH;
     public static final ForgeConfigSpec.BooleanValue HEAD_HEALTH_ENABLED;
+    public static final ForgeConfigSpec.BooleanValue HIT_DEBUG;
     public static final ForgeConfigSpec.DoubleValue HEAD_START_FRACTION;
     public static final ForgeConfigSpec.DoubleValue HEAD_DAMAGE_MULTIPLIER;
     public static final ForgeConfigSpec.BooleanValue NON_LOCATIONAL_HITS_HEAD;
@@ -380,6 +381,8 @@ public final class ZombieAIConfig {
         HEAD_HEALTH_ENABLED = b.comment("The zombie's health is only in its head. Hits on the body (torso, arms, legs) do no damage at all: you can",
                         "shoot the whole body to pieces and it keeps coming until the HEAD has taken all of its health.")
                 .define("headHealthOnly", true);
+        HIT_DEBUG = b.comment("Debug: tells the attacking player in chat how every hit on a zombie was judged (head / body / no place).")
+                .define("hitDebug", false);
         HEAD_START_FRACTION = b.comment("Where the head starts, as a fraction of the zombie's hitbox height (0.77 = the top 23% of an adult zombie).",
                         "Baby zombies use a fixed, lower value because their head is bigger.")
                 .defineInRange("headStartFraction", 0.77, 0.5, 0.95);
