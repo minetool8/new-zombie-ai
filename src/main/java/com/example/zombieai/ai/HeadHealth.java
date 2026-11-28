@@ -30,6 +30,12 @@ public final class HeadHealth {
         float amount = event.getAmount();
         if (amount <= 0.0F) return;
 
+        // PixelGore's bleed-out is plain generic damage with no attacker: it belongs to the body, not the head.
+        if (BodyHeal.PIXELGORE && hit == null && event.getSource().getEntity() == null
+                && event.getSource().is(net.minecraft.world.damagesource.DamageTypes.GENERIC)) {
+            event.setAmount(0.0F);
+            return;
+        }
         boolean head = hit == null ? ZombieAIConfig.NON_LOCATIONAL_HITS_HEAD.get() : hit.head(mob);
         if (head) {
             event.setAmount((float) (amount * ZombieAIConfig.HEAD_DAMAGE_MULTIPLIER.get()));

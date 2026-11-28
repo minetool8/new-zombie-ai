@@ -262,9 +262,9 @@ public final class ZombieAIEvents {
 
     /**
      * Where the hit landed decides two things: the reaction (upper body knocked around) and the damage (head-only
-     * health: only head hits hurt). Runs first, so everything after it sees the final damage.
+     * health: only head hits hurt). Runs LAST (after PixelGore, which needs the real damage to carve the wound; it may even set a lethal amount that is cancelled here for body hits).
      */
-    @SubscribeEvent(priority = net.minecraftforge.eventbus.api.EventPriority.HIGHEST)
+    @SubscribeEvent(priority = net.minecraftforge.eventbus.api.EventPriority.LOWEST)
     public static void onHurtReaction(net.minecraftforge.event.entity.living.LivingHurtEvent event) {
         if (!(event.getEntity() instanceof Mob mob) || !ZombieScale.applies(mob) || mob.level().isClientSide()) return;
         float original = event.getAmount();
@@ -322,6 +322,7 @@ public final class ZombieAIEvents {
     public static void onLivingTick(LivingEvent.LivingTickEvent event) {
         if (!(event.getEntity() instanceof Mob mob) || mob.level().isClientSide() || !ZombieScale.applies(mob)) return;
         ZombieWater.tick(mob);
+        BodyHeal.tick(mob);
         if (mob.getPose() == net.minecraft.world.entity.Pose.SWIMMING) {   // there is no crawl: never lying down
             mob.setPose(net.minecraft.world.entity.Pose.STANDING);
             mob.refreshDimensions();
