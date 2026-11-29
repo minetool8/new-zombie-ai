@@ -184,6 +184,7 @@ public final class ZombieAICommand {
         z.moveTo(player.getX() + look.x / len * 4.0, player.getY(), player.getZ() + look.z / len * 4.0);
         z.setPersistenceRequired();
         z.getPersistentData().putBoolean(UndreadEvents.K_UNDREAD, true);
+        z.getPersistentData().putBoolean("zombieai_testdbg", true);   // this one reports every hit and step in chat
         z.addEffect(new net.minecraft.world.effect.MobEffectInstance(
                 net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE, 20 * 60 * 5, 0, false, false));
         level.addFreshEntity(z);

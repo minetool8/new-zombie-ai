@@ -37,6 +37,17 @@ public final class HeadHealth {
             return;
         }
         boolean head = hit == null ? ZombieAIConfig.NON_LOCATIONAL_HITS_HEAD.get() : hit.head(mob);
+        // Undread zombies: a weapon hit by a living attacker whose place on the body could not be worked out (a gun
+        // bullet, a modded weapon) is NOT a headshot. Only fire, explosions, drowning, falls, /kill etc. still count as head.
+        if (head && hit == null && UndreadEvents.isUndread(mob)
+                && event.getSource().getEntity() instanceof net.minecraft.world.entity.LivingEntity
+                && !event.getSource().is(net.minecraft.tags.DamageTypeTags.IS_EXPLOSION)
+                && !event.getSource().is(net.minecraft.tags.DamageTypeTags.IS_FIRE)
+                && !event.getSource().is(net.minecraft.tags.DamageTypeTags.IS_DROWNING)
+                && !event.getSource().is(net.minecraft.tags.DamageTypeTags.IS_FALL)) {
+            head = false;
+        }
+        UndreadEvents.trace(mob, event, hit, head, amount);
         if (head) {
             UndreadEvents.noteHeadHit(mob);   // a death caused by this is permanent
             event.setAmount((float) (amount * ZombieAIConfig.HEAD_DAMAGE_MULTIPLIER.get()));

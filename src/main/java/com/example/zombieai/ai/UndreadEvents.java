@@ -42,9 +42,29 @@ public final class UndreadEvents {
         mob.getPersistentData().putLong(K_HEAD, mob.level().getGameTime());
     }
 
+    static final String K_TESTDBG = "zombieai_testdbg";
+
+    /** Log line for every judged hit on an undread zombie (and a chat line when hitDebug is on or for the test zombie). */
+    public static void trace(Mob mob, net.minecraftforge.event.entity.living.LivingHurtEvent ev, HitReaction.Hit hit, boolean head, float amount) {
+        if (!(mob.level() instanceof ServerLevel level) || !isUndread(mob)) return;
+        net.minecraft.world.damagesource.DamageSource ds = ev.getSource();
+        String zone = hit == null ? "NO PLACE" : String.format(java.util.Locale.ROOT, "h=%.2f", hit.h());
+        debug(level, mob, "hit type=" + ds.getMsgId() + " direct=" + (ds.getDirectEntity() == null ? "none" : ds.getDirectEntity().getClass().getSimpleName())
+                + " zone=" + zone + " -> " + (head ? "HEAD" : "BODY") + " dmg=" + amount
+                + " bodyTotal=" + mob.getPersistentData().getFloat(K_DMG) + "/" + mob.getMaxHealth() + " hp=" + mob.getHealth());
+    }
+
+    private static void debug(ServerLevel level, Mob mob, String msg) {
+        debug(level, mob.getX(), mob.getY(), mob.getZ(), msg, mob.getPersistentData().getBoolean(K_TESTDBG));
+    }
+
     private static void debug(ServerLevel level, double x, double y, double z, String msg) {
+        debug(level, x, y, z, msg, false);
+    }
+
+    private static void debug(ServerLevel level, double x, double y, double z, String msg, boolean force) {
         ZombieAIMod.LOGGER.info("[undread] {}", msg);
-        if (!ZombieAIConfig.HIT_DEBUG.get()) return;
+        if (!force && !ZombieAIConfig.HIT_DEBUG.get()) return;
         for (net.minecraft.server.level.ServerPlayer p : level.players()) {
             if (p.distanceToSqr(x, y, z) < 64.0 * 64.0) p.sendSystemMessage(net.minecraft.network.chat.Component.literal("[undread] " + msg));
         }
@@ -89,13 +109,17 @@ public final class UndreadEvents {
     @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
     public static void onDeath(LivingDeathEvent e) {
         if (!(e.getEntity() instanceof Mob mob) || !(mob.level() instanceof ServerLevel level)) return;
-        if (!isUndread(mob) || !BodyHeal.available()) return;
+        if (!isUndread(mob)) return;
+        if (!BodyHeal.available()) {
+            ZombieAIMod.LOGGER.info("[undread] an undread zombie died but the PixelGore link is off: {}", BodyHeal.statusText());
+            return;
+        }
         CompoundTag pd = mob.getPersistentData();
         long now = level.getGameTime();
         boolean headKill = pd.contains(K_HEAD) && now - pd.getLong(K_HEAD) <= 5L;
         if (!pd.getBoolean(K_FAKE)) {
             if (headKill) {
-                debug(level, mob.getX(), mob.getY(), mob.getZ(), "died from a head hit: permanent");
+                debug(level, mob, "died from a head hit: permanent (last head hit " + (now - pd.getLong(K_HEAD)) + " ticks ago)");
                 return;
             }
             pd.putBoolean(K_FAKE, true);   // also makes the drops / xp handlers below cancel their output
@@ -124,7 +148,7 @@ public final class UndreadEvents {
         entry.putInt("full", fd.getInt(BodyHeal.K_FULL));
         entry.putInt("low", -1);
         Data.get(level).add(entry);
-        debug(level, mob.getX(), mob.getY(), mob.getZ(), "zombie fell, it will get up in " + ZombieAIConfig.UNDREAD_REVIVE_SECONDS.get() + "+ s");
+        debug(level, mob, "zombie fell, it will get up in " + ZombieAIConfig.UNDREAD_REVIVE_SECONDS.get() + "+ s");
     }
 
     // ------------------------------------------------------------------ the dead heal and get up
