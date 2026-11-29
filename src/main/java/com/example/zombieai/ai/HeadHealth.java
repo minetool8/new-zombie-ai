@@ -39,7 +39,7 @@ public final class HeadHealth {
         boolean head = hit == null ? ZombieAIConfig.NON_LOCATIONAL_HITS_HEAD.get() : hit.head(mob);
         if (head) {
             event.setAmount((float) (amount * ZombieAIConfig.HEAD_DAMAGE_MULTIPLIER.get()));
-        } else {
+        } else if (!UndreadEvents.bodyHit(mob, event, amount)) {
             event.setAmount(0.0F);
             // The hit already started the 20-tick hurt cooldown. A body hit must not make the head hit that follows
             // a moment later count for less, so the cooldown is cleared again.

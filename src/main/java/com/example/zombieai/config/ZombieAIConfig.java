@@ -66,6 +66,12 @@ public final class ZombieAIConfig {
     public static final ForgeConfigSpec.DoubleValue HIT_REACT_STRENGTH;
     public static final ForgeConfigSpec.BooleanValue HEAD_HEALTH_ENABLED;
     public static final ForgeConfigSpec.BooleanValue HIT_DEBUG;
+    public static final ForgeConfigSpec.DoubleValue BODY_HEAL_MAX_FRACTION;
+    public static final ForgeConfigSpec.DoubleValue UNDREAD_CHANCE;
+    public static final ForgeConfigSpec.IntValue UNDREAD_REVIVE_SECONDS;
+    public static final ForgeConfigSpec.IntValue UNDREAD_RISE_SECONDS;
+    public static final ForgeConfigSpec.DoubleValue UNDREAD_CORPSE_HEAL_VOXELS_PER_SECOND;
+    public static final ForgeConfigSpec.IntValue UNDREAD_MAX_DOWN_SECONDS;
     public static final ForgeConfigSpec.BooleanValue BODY_HEAL_ENABLED;
     public static final ForgeConfigSpec.IntValue BODY_HEAL_DELAY_SECONDS;
     public static final ForgeConfigSpec.DoubleValue BODY_HEAL_VOXELS_PER_SECOND;
@@ -390,6 +396,20 @@ public final class ZombieAIConfig {
                 .defineInRange("bodyHealDelaySeconds", 5, 0, 600);
         BODY_HEAL_VOXELS_PER_SECOND = b.comment("How many PixelGore voxels grow back per second (a zombie body has a few thousand).")
                 .defineInRange("bodyHealVoxelsPerSecond", 12.0, 0.5, 500.0);
+        BODY_HEAL_MAX_FRACTION = b.comment("A body only heals this fraction of the damage it took (0.8 = 80%).")
+                .defineInRange("bodyHealMaxFraction", 0.8, 0.0, 1.0);
+        UNDREAD_CHANCE = b.comment("Fraction of zombies that are undread: body damage adds up, and when it reaches their health they die without",
+                        "the head being hurt (PixelGore corpse), keep healing while dead and get up again. Needs PixelGore. A head kill is permanent.")
+                .defineInRange("undreadChance", 0.1, 0.0, 1.0);
+        UNDREAD_REVIVE_SECONDS = b.comment("Minimum seconds an undread zombie stays down. After that it gets up as soon as its body is healed to the cap.")
+                .defineInRange("undreadReviveSeconds", 10, 3, 3600);
+        UNDREAD_CORPSE_HEAL_VOXELS_PER_SECOND = b.comment("How fast the body of a lying undread zombie grows back (voxels per second). It gets up when it is healed",
+                        "to its cap (bodyHealMaxFraction of the damage), so this sets how long it stays down.")
+                .defineInRange("undreadCorpseHealVoxelsPerSecond", 60.0, 1.0, 5000.0);
+        UNDREAD_MAX_DOWN_SECONDS = b.comment("Safety limit: it gets up after this long even if the body is not healed yet.")
+                .defineInRange("undreadMaxDownSeconds", 300, 10, 7200);
+        UNDREAD_RISE_SECONDS = b.comment("How long the get-up animation of an undread zombie lasts (twitching, head shaking, dragging itself up).")
+                .defineInRange("undreadRiseSeconds", 6, 2, 30);
         HIT_DEBUG = b.comment("Debug: tells the attacking player in chat how every hit on a zombie was judged (head / body / no place).")
                 .define("hitDebug", false);
         HEAD_START_FRACTION = b.comment("Where the head starts, as a fraction of the zombie's hitbox height (0.77 = the top 23% of an adult zombie).",

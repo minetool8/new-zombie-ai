@@ -1,0 +1,231 @@
+package com.example.zombieai.ai;
+
+import com.example.zombieai.ZombieAIMod;
+import com.example.zombieai.config.ZombieAIConfig;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.level.saveddata.SavedData;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
+import net.minecraftforge.event.entity.living.LivingDropsEvent;
+import net.minecraftforge.event.entity.living.LivingExperienceDropEvent;
+import net.minecraftforge.event.entity.living.LivingHurtEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * "Undread" zombies (1 in 10, or made by /zombieai test undread): body damage adds up, and when it reaches their
+ * health they DIE without the head being hurt (PixelGore makes the corpse / ragdoll). The corpse keeps healing, and
+ * after undreadReviveSeconds the zombie gets up again at that spot. A kill through the head is permanent.
+ */
+@Mod.EventBusSubscriber(modid = ZombieAIMod.MODID)
+public final class UndreadEvents {
+    private UndreadEvents() {}
+
+    public static final String K_UNDREAD = "zombieai_undread";
+    private static final String K_DMG = "zombieai_bdmg";
+    private static final String K_FAKE = "zombieai_fake";
+
+    public static boolean isUndread(Mob m) {
+        return m.getPersistentData().getBoolean(K_UNDREAD) || ZombieScale.unitFor(m, 3) < ZombieAIConfig.UNDREAD_CHANCE.get();
+    }
+
+    /** Body hit on an undread zombie. @return true when handled (damage already set). */
+    public static boolean bodyHit(Mob mob, LivingHurtEvent event, float amount) {
+        if (!isUndread(mob) || !BodyHeal.available()) return false;
+        CompoundTag d = mob.getPersistentData();
+        float total = d.getFloat(K_DMG) + amount;
+        d.putFloat(K_DMG, total);
+        if (total >= mob.getMaxHealth() && !d.getBoolean(K_FAKE)) {
+            d.putBoolean(K_FAKE, true);
+            event.setAmount(100000.0F);   // the body gave out: it really dies, PixelGore makes the corpse
+        } else {
+            event.setAmount(0.0F);
+            mob.invulnerableTime = 0;
+        }
+        return true;
+    }
+
+    @SubscribeEvent
+    public static void onDrops(LivingDropsEvent e) {
+        if (e.getEntity().getPersistentData().getBoolean(K_FAKE)) e.setCanceled(true);
+    }
+
+    @SubscribeEvent
+    public static void onXp(LivingExperienceDropEvent e) {
+        if (e.getEntity().getPersistentData().getBoolean(K_FAKE)) e.setDroppedExperience(0);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)   // after PixelGore made the corpse
+    public static void onDeath(LivingDeathEvent e) {
+        if (!(e.getEntity() instanceof Mob mob) || !(mob.level() instanceof ServerLevel level)) return;
+        if (!mob.getPersistentData().getBoolean(K_FAKE)) return;
+        CompoundTag t = new CompoundTag();
+        mob.saveWithoutId(t);
+        t.putString("id", EntityType.getKey(mob.getType()).toString());
+        for (String k : new String[]{"DeathTime", "HurtTime", "Fire", "Motion", "ActiveEffects"}) t.remove(k);
+        t.putFloat("Health", mob.getMaxHealth());
+        CompoundTag fd = t.getCompound("ForgeData");
+        fd.remove(K_DMG);
+        fd.remove(K_FAKE);
+        fd.putBoolean(K_UNDREAD, true);
+        t.put("ForgeData", fd);
+        CompoundTag entry = new CompoundTag();
+        entry.put("z", t);
+        entry.putDouble("x", mob.getX());
+        entry.putDouble("y", mob.getY());
+        entry.putDouble("zz", mob.getZ());
+        entry.putLong("wake", level.getGameTime() + ZombieAIConfig.UNDREAD_REVIVE_SECONDS.get() * 20L);
+        entry.putLong("maxwake", level.getGameTime() + ZombieAIConfig.UNDREAD_MAX_DOWN_SECONDS.get() * 20L);
+        entry.putInt("full", fd.getInt(BodyHeal.K_FULL));
+        entry.putInt("low", -1);
+        Data.get(level).add(entry);
+    }
+
+    // ------------------------------------------------------------------ the dead heal and get up
+    @SubscribeEvent
+    public static void onLevelTick(TickEvent.LevelTickEvent e) {
+        if (e.phase != TickEvent.Phase.END || !(e.level instanceof ServerLevel level)) return;
+        boolean slow = level.getGameTime() % 10 == 0;   // healing every 10 ticks, the get-up animation every tick
+        if (!slow && RISES.isEmpty()) return;
+        Data data = Data.get(level);
+        if (data.list.isEmpty() || !BodyHeal.available()) return;
+        for (CompoundTag en : new ArrayList<>(data.list)) {
+            try {
+                step(level, data, en, slow);
+            } catch (ReflectiveOperationException | RuntimeException ex) {
+                ZombieAIMod.LOGGER.warn("Undread revival failed: {}", ex.toString());
+                data.list.remove(en);
+                RISES.remove(en);
+                data.setDirty();
+            }
+        }
+    }
+
+    /** Get-up animations in progress (not saved: after a restart the rise simply starts again). */
+    private static final java.util.Map<CompoundTag, RagdollRise.Rise> RISES = new java.util.IdentityHashMap<>();
+
+    private static void step(ServerLevel level, Data data, CompoundTag en, boolean slow) throws ReflectiveOperationException {
+        boolean rising = RISES.containsKey(en);
+        if (!rising && !slow) return;
+        double x = en.getDouble("x"), y = en.getDouble("y"), z = en.getDouble("zz");
+        if (!level.isLoaded(net.minecraft.core.BlockPos.containing(x, y, z))) return;   // waits until the area loads
+        Entity corpse = null;
+        double best = Double.MAX_VALUE;
+        for (Entity c : level.getEntities((Entity) null, new AABB(x - 6, y - 4, z - 6, x + 6, y + 4, z + 6),
+                c -> BodyHeal.corpseClass.isInstance(c))) {
+            double dd = c.distanceToSqr(x, y, z);
+            if (dd < best) { best = dd; corpse = c; }
+        }
+        CompoundTag bodyTag = null;
+        boolean ready = rising;   // gets up once the body is healed to its cap (after the minimum time down)
+        if (corpse != null) {
+            if (!rising) {
+                en.putDouble("x", corpse.getX());
+                en.putDouble("y", corpse.getY());
+                en.putDouble("zz", corpse.getZ());
+            }
+            Object body = BodyHeal.corpseBody(corpse);
+            if (body != null && !rising) {
+                int cur = BodyHeal.count(body);
+                int full = Math.max(en.getInt("full"), cur);
+                int low = en.getInt("low") < 0 ? cur : Math.min(en.getInt("low"), cur);
+                en.putInt("full", full);
+                en.putInt("low", low);
+                if (BodyHeal.healLimited(body, BodyHeal.corpseVoxelsPerStep(), full, low) > 0) BodyHeal.syncCorpse(corpse);
+                bodyTag = BodyHeal.saveBody(body);
+                boolean healed = BodyHeal.count(body) >= BodyHeal.ceiling(full, low) - 2;   // only small holes are left
+                ready = (healed && level.getGameTime() >= en.getLong("wake")) || level.getGameTime() >= en.getLong("maxwake");
+            }
+        }
+        data.setDirty();
+        if (corpse == null || BodyHeal.corpseBody(corpse) == null) ready = ready || level.getGameTime() >= en.getLong("wake");
+        if (!ready) return;
+
+        // ---- the same ragdoll gets up: its parts are blended from lying to standing, then the zombie takes over
+        float yaw = 0.0F;
+        if (corpse != null && RagdollRise.canAnimate(corpse)) {
+            RagdollRise.Rise r = RISES.get(en);
+            if (r == null) {
+                r = RagdollRise.begin(corpse, BodyHeal.corpseBody(corpse), groundY(level, corpse), level.getGameTime());
+                if (r != null) RISES.put(en, r);
+            }
+            if (r != null) {
+                if (!RagdollRise.step(level, corpse, r, level.getGameTime())) return;
+                RISES.remove(en);
+                if (bodyTag == null) bodyTag = BodyHeal.saveBody(BodyHeal.corpseBody(corpse));
+                en.putDouble("y", r.feetY);
+                yaw = r.yaw;
+            }
+        }
+
+        // ---- wake up
+        data.list.remove(en);
+        Entity ent = EntityType.create(en.getCompound("z"), level).orElse(null);
+        if (!(ent instanceof Mob mob)) return;
+        if (corpse != null) corpse.discard();
+        mob.moveTo(en.getDouble("x"), en.getDouble("y"), en.getDouble("zz"), yaw != 0.0F ? yaw : mob.getYRot(), 0.0F);
+        mob.setYHeadRot(mob.getYRot());
+        mob.yBodyRot = mob.getYRot();
+        mob.setHealth(mob.getMaxHealth());
+        CompoundTag fd = mob.getPersistentData();
+        if (en.getInt("low") >= 0) {
+            fd.putInt(BodyHeal.K_FULL, en.getInt("full"));
+            fd.putInt(BodyHeal.K_LOW, en.getInt("low"));
+        }
+        level.addFreshEntity(mob);
+        if (bodyTag != null) {
+            Object nb = BodyHeal.bodyOf(mob);
+            if (nb != null) {
+                BodyHeal.loadBody(nb, bodyTag);
+                BodyHeal.syncMob(mob, nb);
+            }
+        }
+    }
+
+    /** Top of the floor under the corpse. */
+    private static double groundY(ServerLevel level, Entity corpse) {
+        net.minecraft.core.BlockPos p = corpse.blockPosition();
+        for (int i = 0; i < 4; i++) {
+            net.minecraft.core.BlockPos b = p.below(i);
+            net.minecraft.world.phys.shapes.VoxelShape s = level.getBlockState(b).getCollisionShape(level, b);
+            if (!s.isEmpty()) return b.getY() + s.max(net.minecraft.core.Direction.Axis.Y);
+        }
+        return corpse.getY() - 0.3;
+    }
+
+    /** The zombies that are lying dead and will get up, per dimension (saved with the world). */
+    public static final class Data extends SavedData {
+        final List<CompoundTag> list = new ArrayList<>();
+
+        static Data get(ServerLevel l) {
+            return l.getDataStorage().computeIfAbsent(Data::load, Data::new, "zombieai_undread");
+        }
+
+        static Data load(CompoundTag t) {
+            Data d = new Data();
+            for (Tag x : t.getList("e", Tag.TAG_COMPOUND)) d.list.add((CompoundTag) x);
+            return d;
+        }
+
+        void add(CompoundTag e) { list.add(e); setDirty(); }
+
+        @Override
+        public CompoundTag save(CompoundTag t) {
+            ListTag l = new ListTag();
+            l.addAll(list);
+            t.put("e", l);
+            return t;
+        }
+    }
+}

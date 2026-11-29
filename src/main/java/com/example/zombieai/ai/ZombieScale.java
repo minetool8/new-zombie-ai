@@ -29,6 +29,8 @@ public final class ZombieScale {
         return t == EntityType.ZOMBIE || t == EntityType.HUSK;
     }
 
+    public static double unitFor(Entity e, long salt) { return unit(e.getUUID(), salt); }
+
     private static double unit(UUID id, long salt) {
         long h = id.getMostSignificantBits() * 0x9E3779B97F4A7C15L ^ id.getLeastSignificantBits()
                 ^ (salt * 0xD6E8FEB86659FD93L);

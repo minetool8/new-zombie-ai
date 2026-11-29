@@ -2,6 +2,7 @@ package com.example.zombieai.command;
 
 import com.example.zombieai.ai.HearingManager;
 import com.example.zombieai.ai.HitReaction;
+import com.example.zombieai.ai.UndreadEvents;
 import com.example.zombieai.ai.ZombieAIEvents;
 import com.example.zombieai.config.ZombieAIConfig;
 import com.mojang.brigadier.CommandDispatcher;
@@ -54,6 +55,9 @@ public final class ZombieAICommand {
                                 .executes(ctx -> testScream(ctx.getSource(), false))))
                 .then(Commands.literal("bottleinfo")
                         .executes(ctx -> bottleInfo(ctx.getSource())))
+                .then(Commands.literal("test")
+                        .requires(ZombieAICommand::canConfigure)
+                        .then(Commands.literal("undread").executes(ctx -> testUndread(ctx.getSource()))))
                 .then(Commands.literal("testhit")
                         .requires(ZombieAICommand::canConfigure)
                         .then(Commands.literal("head").executes(ctx -> testHit(ctx.getSource(), 0.90, -1.0, 0.0, 0.0)))
@@ -163,6 +167,28 @@ public final class ZombieAICommand {
         level.addFreshEntity(z);
         HitReaction.apply(z, h, dF, dR, lateral, 6.0F);
         src.sendSuccess(() -> Component.literal("Test zombie spawned and hit."), false);
+        return 1;
+    }
+
+    /** /zombieai test undread: spawns an undread zombie 4 blocks in front of you. */
+    private static int testUndread(CommandSourceStack src) throws CommandSyntaxException {
+        ServerPlayer player = src.getPlayerOrException();
+        ServerLevel level = player.serverLevel();
+        net.minecraft.world.entity.monster.Zombie z = net.minecraft.world.entity.EntityType.ZOMBIE.create(level);
+        if (z == null) {
+            src.sendFailure(Component.literal("Could not create a zombie."));
+            return 0;
+        }
+        net.minecraft.world.phys.Vec3 look = player.getLookAngle();
+        double len = Math.max(1.0E-4, Math.sqrt(look.x * look.x + look.z * look.z));
+        z.moveTo(player.getX() + look.x / len * 4.0, player.getY(), player.getZ() + look.z / len * 4.0);
+        z.setPersistenceRequired();
+        z.getPersistentData().putBoolean(UndreadEvents.K_UNDREAD, true);
+        z.addEffect(new net.minecraft.world.effect.MobEffectInstance(
+                net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE, 20 * 60 * 5, 0, false, false));
+        level.addFreshEntity(z);
+        src.sendSuccess(() -> Component.literal("Undread zombie spawned. Shoot its body until the damage adds up to its health ("
+                + (int) z.getMaxHealth() + "): it dies, heals, and gets up. Needs PixelGore."), false);
         return 1;
     }
 
