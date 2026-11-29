@@ -5,6 +5,7 @@ import com.example.zombieai.ai.ZombieScale;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.RenderType;
@@ -38,37 +39,44 @@ public final class RiseRender {
     public static boolean inPass;
     private static boolean multipassBroken;
 
-    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    private static boolean pushed;
+
+    /**
+     * The zombie's OWN renderer draws it, once, exactly as always (resource pack model and skin, Entity Model Features,
+     * PixelGore's body): only the pose stack is moved around it. The body pivots about the feet from lying (+-90 deg) to
+     * standing along the animation's torso angle, is kept on the ground and centred while it lies, and shakes.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void pre(RenderLivingEvent.Pre<?, ?> ev) {
-        if (inPass) return;
+        pushed = false;
         LivingEntity e = ev.getEntity();
         if (!ZombieScale.applies(e)) return;
         float pt = ev.getPartialTick();
         RiseClient.Time tm = RiseClient.time(e, pt);
         if (tm == null) return;
-        if (!(ev.getRenderer().getModel() instanceof HumanoidModel<?>)) return;
-        boolean done = false;
-        // The part-by-part draw needs a renderer that only draws the visible model parts. PixelGore's renderer draws its whole
-        // voxel body on every call, which showed as several zombies stacked in one: with PixelGore the plain model is used.
-        if (!multipassBroken && !com.example.zombieai.ai.BodyHeal.PIXELGORE
-                && com.example.zombieai.config.ZombieAIConfig.RISE_MULTIPASS.get()) {
-            try {
-                done = multipass(ev, e, tm, pt);
-            } catch (RuntimeException | LinkageError ex) {
-                multipassBroken = true;
-                inPass = false;
-                ZombieAIMod.LOGGER.warn("Get-up draw with the zombie's own renderer failed, using the plain model: {}", ex.toString());
-            }
+        RiseClient.Out o = RiseClient.pose(tm.variant, tm.t);
+        float a = Mth.clamp(o.torso, -95.0F, 95.0F);
+        float sin = Mth.sin(rad(a));
+        float lying = Math.abs(sin);
+        float t = tm.t;
+        float spasm = (t % 37.0F) < 3.0F ? 2.2F : 1.0F;
+        float yawNow = 180.0F - Mth.rotLerp(pt, e.yBodyRotO, e.yBodyRot);
+        PoseStack ps = ev.getPoseStack();
+        ps.pushPose();
+        pushed = true;
+        ps.mulPose(Axis.YP.rotationDegrees(yawNow));                       // the renderer's own frame: z = back
+        ps.translate(0.0F, 0.13F * lying, -0.9F * sin);                    // lifted off the ground, centred where it fell
+        ps.mulPose(Axis.XP.rotationDegrees(a));                            // about the feet
+        ps.mulPose(Axis.ZP.rotationDegrees(2.5F * lying * spasm * Mth.sin(t * 1.7F) + 1.5F * lying * Mth.sin(t * 0.43F)));
+        ps.mulPose(Axis.YP.rotationDegrees(-yawNow));
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void post(RenderLivingEvent.Post<?, ?> ev) {
+        if (pushed) {
+            pushed = false;
+            ev.getPoseStack().popPose();
         }
-        if (!done) {
-            try {
-                own(ev, e, tm, pt);
-            } catch (RuntimeException ex) {
-                ZombieAIMod.LOGGER.warn("Plain get-up draw failed: {}", ex.toString());
-                return;
-            }
-        }
-        ev.setCanceled(true);
     }
 
     private static float rad(float d) { return d * Mth.DEG_TO_RAD; }
@@ -139,17 +147,66 @@ public final class RiseRender {
         return true;
     }
 
+    private static final VertexConsumer NOOP = new VertexConsumer() {
+        @Override public VertexConsumer vertex(double x, double y, double z) { return this; }
+        @Override public VertexConsumer color(int r, int g, int b, int a) { return this; }
+        @Override public VertexConsumer uv(float u, float v) { return this; }
+        @Override public VertexConsumer overlayCoords(int u, int v) { return this; }
+        @Override public VertexConsumer uv2(int u, int v) { return this; }
+        @Override public VertexConsumer normal(float x, float y, float z) { return this; }
+        @Override public void endVertex() {}
+        @Override public void defaultColor(int r, int g, int b, int a) {}
+        @Override public void unsetDefaultColor() {}
+    };
+
+    private static final java.util.Map<Integer, Object[]> SKIN = new java.util.HashMap<>();
+    private static boolean skinLogged;
+
+    /**
+     * The render type (= the skin) the zombie's own renderer really uses: it is drawn once, microscopic and into a buffer that
+     * throws everything away, and the first textured entity render type it asks for is kept. That includes whatever resource packs,
+     * Entity Texture Features, or PixelGore decide for this zombie. Re-checked every few seconds.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static RenderType skinType(RenderLivingEvent.Pre<?, ?> ev, LivingEntity e, float yaw, float pt) {
+        Object[] c = SKIN.get(e.getId());
+        if (c != null && (Integer) c[1] > e.tickCount) return (RenderType) c[0];
+        final RenderType[] found = new RenderType[1];
+        MultiBufferSource src = rt -> {
+            if (found[0] == null) {
+                String d = rt.toString();
+                if (d.contains("textures/entity") && !d.contains("armor")) found[0] = rt;
+            }
+            return NOOP;
+        };
+        PoseStack tiny = new PoseStack();
+        tiny.scale(1.0E-4F, 1.0E-4F, 1.0E-4F);
+        inPass = true;
+        try {
+            ((LivingEntityRenderer) ev.getRenderer()).render(e, yaw, pt, tiny, src, ev.getPackedLight());
+        } catch (RuntimeException ex) {
+            if (!skinLogged) { skinLogged = true; ZombieAIMod.LOGGER.warn("Could not read the zombie's skin from its renderer: {}", ex.toString()); }
+        } finally {
+            inPass = false;
+        }
+        RenderType chosen = found[0];
+        if (chosen == null) chosen = RenderType.entityCutoutNoCull(((EntityRenderer) ev.getRenderer()).getTextureLocation(e));
+        if (SKIN.size() > 64) SKIN.clear();
+        SKIN.put(e.getId(), new Object[]{chosen, e.tickCount + 100});
+        if (!skinLogged) { skinLogged = true; ZombieAIMod.LOGGER.info("[undread] get-up skin: {}", chosen); }
+        return chosen;
+    }
+
     /** Fallback: the vanilla model drawn directly (no pack models / textures variations). */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static void own(RenderLivingEvent.Pre<?, ?> ev, LivingEntity e, RiseClient.Time tm, float pt) {
         HumanoidModel<?> m = (HumanoidModel<?>) ev.getRenderer().getModel();
         RiseClient.Out o = RiseClient.pose(tm.variant, tm.t);
         float dz = tm.moved;
-        ResourceLocation tex = ((EntityRenderer) ev.getRenderer()).getTextureLocation(e);
-        VertexConsumer vc = ev.getMultiBufferSource().getBuffer(RenderType.entityCutoutNoCull(tex));
+        float yaw = Mth.rotLerp(pt, e.yBodyRotO, e.yBodyRot);
+        VertexConsumer vc = ev.getMultiBufferSource().getBuffer(skinType(ev, e, yaw, pt));
         int light = ev.getPackedLight();
         int overlay = LivingEntityRenderer.getOverlayCoords(e, 0.0F);
-        float yaw = Mth.rotLerp(pt, e.yBodyRotO, e.yBodyRot);
         float s = ZombieScale.of(e);
         PoseStack ps = ev.getPoseStack();
         ps.pushPose();
