@@ -109,6 +109,59 @@ public final class BodyHeal {
         return low + (int) (ZombieAIConfig.BODY_HEAL_MAX_FRACTION.get() * Math.max(0, full - low));
     }
 
+    private static Object headPart;
+
+    /** Voxels left in the head (-1 when unknown). A drop while the zombie lies down means the head was hit. */
+    public static int headCount(Object body) throws ReflectiveOperationException {
+        if (headPart == null) {
+            for (Object p : parts) if (p.toString().equalsIgnoreCase("HEAD")) headPart = p;
+            if (headPart == null && parts.length > 0) headPart = parts[0];
+        }
+        if (headPart == null) return -1;
+        Object g = grid.invoke(body, headPart);
+        return g == null ? -1 : (Integer) count.invoke(g);
+    }
+
+    private static Field lifeField;
+    private static boolean lifeTried;
+
+    /**
+     * Keeps the corpse of a zombie that will get up from despawning: PixelGore's {@code life} counter of the corpse is put
+     * back to the value it had when the zombie fell. @param en the stored entry (remembers the first value)
+     */
+    public static void keepAlive(Entity corpse, CompoundTag en) {
+        if (!lifeTried) {
+            lifeTried = true;
+            try {
+                lifeField = corpseClass.getDeclaredField("life");
+                lifeField.setAccessible(true);
+            } catch (ReflectiveOperationException e) {
+                ZombieAIMod.LOGGER.warn("[undread] corpse has no 'life' field, it may despawn while the zombie is down: {}", e.toString());
+            }
+        }
+        if (lifeField == null) return;
+        try {
+            Class<?> ty = lifeField.getType();
+            if (ty == int.class || ty == long.class) {
+                long v = ty == int.class ? lifeField.getInt(corpse) : lifeField.getLong(corpse);
+                if (!en.contains("life0")) {
+                    en.putLong("life0", v);
+                    ZombieAIMod.LOGGER.info("[undread] corpse life counter starts at {} ({}), it is held there while the zombie is down", v, ty);
+                }
+                long base = en.getLong("life0");
+                if (ty == int.class) lifeField.setInt(corpse, (int) base); else lifeField.setLong(corpse, base);
+            } else if (ty == float.class || ty == double.class) {
+                double v = ty == float.class ? lifeField.getFloat(corpse) : lifeField.getDouble(corpse);
+                if (!en.contains("life0d")) en.putDouble("life0d", v);
+                double base = en.getDouble("life0d");
+                if (ty == float.class) lifeField.setFloat(corpse, (float) base); else lifeField.setDouble(corpse, base);
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            lifeField = null;
+            ZombieAIMod.LOGGER.warn("[undread] could not hold the corpse life counter: {}", e.toString());
+        }
+    }
+
     public static int corpseVoxelsPerStep() {
         return Math.max(1, (int) Math.round(ZombieAIConfig.UNDREAD_CORPSE_HEAL_VOXELS_PER_SECOND.get() / 2.0));
     }

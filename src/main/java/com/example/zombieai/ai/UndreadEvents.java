@@ -207,6 +207,21 @@ public final class UndreadEvents {
                 en.putDouble("zz", corpse.getZ());
             }
             Object body = BodyHeal.corpseBody(corpse);
+            BodyHeal.keepAlive(corpse, en);   // the corpse of a zombie that will get up must not despawn
+            if (body != null) {
+                // The head is shot (or bitten, hit, blown) while the zombie lies down: PixelGore carves voxels out of the head,
+                // so a drop of the head's voxel count = the zombie dies for good, in the ragdoll state.
+                int hn = BodyHeal.headCount(body);
+                int hprev = en.contains("hh") ? en.getInt("hh") : hn;
+                if (hn >= 0 && hn < hprev - 1) {
+                    debug(level, x, y, z, "its head was hit while it lay there (" + hprev + " -> " + hn + " voxels): it dies for good");
+                    data.list.remove(en);
+                    RISES.remove(en);
+                    data.setDirty();
+                    return;   // no more keep-alive: the corpse despawns like any other
+                }
+                if (hn >= 0 && rising) en.putInt("hh", hn);
+            }
             if (body != null && !rising) {
                 int cur = BodyHeal.count(body);
                 int full = Math.max(en.getInt("full"), cur);
@@ -226,10 +241,22 @@ public final class UndreadEvents {
                             cur, full, lost * 100.0, deficit, secs));
                 }
                 if (BodyHeal.healLimited(body, en.getInt("rate"), full, low) > 0) BodyHeal.syncCorpse(corpse);
+                int hh2 = BodyHeal.headCount(body);
+                if (hh2 >= 0) en.putInt("hh", hh2);   // after the healing: only damage can make it drop below this
                 bodyTag = BodyHeal.saveBody(body);
+                int after = BodyHeal.count(body);
                 int tolerance = Math.max(2, (full - low) / 100);
-                boolean healed = BodyHeal.count(body) >= BodyHeal.ceiling(full, low) - tolerance;   // healed to the cap
-                ready = (healed && now >= en.getLong("wake")) || now >= en.getLong("maxwake");
+                int cap = BodyHeal.ceiling(full, low);
+                boolean healed = after >= cap - tolerance;   // healed to the cap
+                // Getting up depends on the healing only. The one exception: a body that stopped growing for 30 s (nothing
+                // left that can grow back) would keep the zombie down forever, so that counts as healed as far as it can be.
+                if (after != en.getInt("lc") || !en.contains("lt")) {
+                    en.putInt("lc", after);
+                    en.putLong("lt", now);
+                }
+                boolean stalled = !healed && now - en.getLong("lt") >= 30L * 20L;
+                ready = (healed && now >= en.getLong("wake")) || stalled;
+                if (ready) debug(level, x, y, z, "body healed " + after + "/" + cap + " voxels (cap of " + full + ")" + (stalled ? ", it stopped growing" : ""));
             }
         }
         data.setDirty();

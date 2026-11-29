@@ -57,6 +57,8 @@ public final class RagdollRise {
         final float[] delay = new float[16];        // when each part follows the torso
         final float[] twitch = new float[16];       // twitch strength per part
         float headFreq, headAmp, phase;
+        Vec3 lastWritten;                           // torso position written last tick (to notice somebody overwriting it)
+        int overwrites;
     }
 
     @SuppressWarnings("unchecked")
@@ -277,6 +279,12 @@ public final class RagdollRise {
     public static boolean step(net.minecraft.server.level.ServerLevel level, Entity corpse, Rise r, long now)
             throws ReflectiveOperationException {
         float age = now - r.start;
+        if (r.lastWritten != null) {
+            Pose cur = decode(corpse.getEntityData().get(poseAccessor));
+            if (cur.t[TORSO] != null && cur.t[TORSO].distanceToSqr(r.lastWritten) > 1.0E-3) {
+                if (++r.overwrites == 1) ZombieAIMod.LOGGER.info("[undread] PixelGore overwrites the corpse pose while it rises (its own physics fights the animation)");
+            }
+        }
         float t = Math.min(1.0F, age / r.total);
         float calm = t > 0.9F ? 1.0F - (t - 0.9F) * 6.0F : 1.0F;                 // the shaking eases off at the very end
         float spasm = (age % 37.0F) < 3.0F ? 2.2F : 1.0F;                        // sudden convulsions
@@ -348,6 +356,12 @@ public final class RagdollRise {
         if (serverRag != null) applyPose.invoke(serverRag, tag, corpse.position());
         corpse.getEntityData().set(poseAccessor, tag);
         corpse.setDeltaMovement(Vec3.ZERO);
+        r.lastWritten = out.t[TORSO];
+        if (((long) age) % 40 == 0 && out.t[TORSO] != null) {
+            ZombieAIMod.LOGGER.info("[undread] rise {}%: torso offset ({}, {}, {}), server ragdoll {}, pose overwritten {}x",
+                    Math.round(t * 100.0F), String.format(java.util.Locale.ROOT, "%.2f", out.t[TORSO].x), String.format(java.util.Locale.ROOT, "%.2f", out.t[TORSO].y),
+                    String.format(java.util.Locale.ROOT, "%.2f", out.t[TORSO].z), serverRag != null ? "present" : "none", r.overwrites);
+        }
         atmosphere(level, corpse, age, r.total, t);
         return t >= 1.0F;
     }
