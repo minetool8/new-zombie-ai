@@ -38,6 +38,7 @@ public final class HeadHealth {
         }
         boolean head = hit == null ? ZombieAIConfig.NON_LOCATIONAL_HITS_HEAD.get() : hit.head(mob);
         if (head) {
+            UndreadEvents.noteHeadHit(mob);   // a death caused by this is permanent
             event.setAmount((float) (amount * ZombieAIConfig.HEAD_DAMAGE_MULTIPLIER.get()));
         } else if (!UndreadEvents.bodyHit(mob, event, amount)) {
             event.setAmount(0.0F);

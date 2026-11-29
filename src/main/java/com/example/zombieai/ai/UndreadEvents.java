@@ -35,6 +35,20 @@ public final class UndreadEvents {
     public static final String K_UNDREAD = "zombieai_undread";
     private static final String K_DMG = "zombieai_bdmg";
     private static final String K_FAKE = "zombieai_fake";
+    private static final String K_HEAD = "zombieai_headhit";
+
+    /** A hit on the head (or damage with no place on the body): if it kills, the death is permanent. */
+    public static void noteHeadHit(Mob mob) {
+        mob.getPersistentData().putLong(K_HEAD, mob.level().getGameTime());
+    }
+
+    private static void debug(ServerLevel level, double x, double y, double z, String msg) {
+        ZombieAIMod.LOGGER.info("[undread] {}", msg);
+        if (!ZombieAIConfig.HIT_DEBUG.get()) return;
+        for (net.minecraft.server.level.ServerPlayer p : level.players()) {
+            if (p.distanceToSqr(x, y, z) < 64.0 * 64.0) p.sendSystemMessage(net.minecraft.network.chat.Component.literal("[undread] " + msg));
+        }
+    }
 
     public static boolean isUndread(Mob m) {
         return m.getPersistentData().getBoolean(K_UNDREAD) || ZombieScale.unitFor(m, 3) < ZombieAIConfig.UNDREAD_CHANCE.get();
@@ -66,10 +80,28 @@ public final class UndreadEvents {
         if (e.getEntity().getPersistentData().getBoolean(K_FAKE)) e.setDroppedExperience(0);
     }
 
-    @SubscribeEvent(priority = EventPriority.LOWEST)   // after PixelGore made the corpse
+    /**
+     * Runs FIRST and also for cancelled deaths: PixelGore may cancel the death event itself when it swaps the mob for
+     * a corpse, and a handler running after it (or one that skips cancelled events) would never see the death.
+     * Every death of an undread zombie that was not caused by a head hit is a "fake" death: the zombie is stored here
+     * and comes back after healing.
+     */
+    @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
     public static void onDeath(LivingDeathEvent e) {
         if (!(e.getEntity() instanceof Mob mob) || !(mob.level() instanceof ServerLevel level)) return;
-        if (!mob.getPersistentData().getBoolean(K_FAKE)) return;
+        if (!isUndread(mob) || !BodyHeal.available()) return;
+        CompoundTag pd = mob.getPersistentData();
+        long now = level.getGameTime();
+        boolean headKill = pd.contains(K_HEAD) && now - pd.getLong(K_HEAD) <= 5L;
+        if (!pd.getBoolean(K_FAKE)) {
+            if (headKill) {
+                debug(level, mob.getX(), mob.getY(), mob.getZ(), "died from a head hit: permanent");
+                return;
+            }
+            pd.putBoolean(K_FAKE, true);   // also makes the drops / xp handlers below cancel their output
+        }
+        String id = mob.getUUID().toString();
+        for (CompoundTag old : Data.get(level).list) if (id.equals(old.getString("u"))) return;   // already stored
         CompoundTag t = new CompoundTag();
         mob.saveWithoutId(t);
         t.putString("id", EntityType.getKey(mob.getType()).toString());
@@ -78,18 +110,21 @@ public final class UndreadEvents {
         CompoundTag fd = t.getCompound("ForgeData");
         fd.remove(K_DMG);
         fd.remove(K_FAKE);
+        fd.remove(K_HEAD);
         fd.putBoolean(K_UNDREAD, true);
         t.put("ForgeData", fd);
         CompoundTag entry = new CompoundTag();
         entry.put("z", t);
+        entry.putString("u", id);
         entry.putDouble("x", mob.getX());
         entry.putDouble("y", mob.getY());
         entry.putDouble("zz", mob.getZ());
-        entry.putLong("wake", level.getGameTime() + ZombieAIConfig.UNDREAD_REVIVE_SECONDS.get() * 20L);
-        entry.putLong("maxwake", level.getGameTime() + ZombieAIConfig.UNDREAD_MAX_DOWN_SECONDS.get() * 20L);
+        entry.putLong("wake", now + ZombieAIConfig.UNDREAD_REVIVE_SECONDS.get() * 20L);
+        entry.putLong("maxwake", now + ZombieAIConfig.UNDREAD_MAX_DOWN_SECONDS.get() * 20L);
         entry.putInt("full", fd.getInt(BodyHeal.K_FULL));
         entry.putInt("low", -1);
         Data.get(level).add(entry);
+        debug(level, mob.getX(), mob.getY(), mob.getZ(), "zombie fell, it will get up in " + ZombieAIConfig.UNDREAD_REVIVE_SECONDS.get() + "+ s");
     }
 
     // ------------------------------------------------------------------ the dead heal and get up
@@ -104,8 +139,9 @@ public final class UndreadEvents {
             try {
                 step(level, data, en, slow);
             } catch (ReflectiveOperationException | RuntimeException ex) {
-                ZombieAIMod.LOGGER.warn("Undread revival failed: {}", ex.toString());
-                data.list.remove(en);
+                // never lose the zombie: skip healing / animation from now on and just let it get up at the wake time
+                ZombieAIMod.LOGGER.warn("Undread step failed, falling back to a plain wake-up", ex);
+                en.putBoolean("fb", true);
                 RISES.remove(en);
                 data.setDirty();
             }
@@ -120,6 +156,17 @@ public final class UndreadEvents {
         if (!rising && !slow) return;
         double x = en.getDouble("x"), y = en.getDouble("y"), z = en.getDouble("zz");
         if (!level.isLoaded(net.minecraft.core.BlockPos.containing(x, y, z))) return;   // waits until the area loads
+        boolean fallback = en.getBoolean("fb");
+        if (!rising && en.contains("u")) {   // the original: still alive = the death was cancelled by someone else
+            Entity orig = level.getEntity(java.util.UUID.fromString(en.getString("u")));
+            if (orig instanceof Mob om && om.isAlive()) {
+                om.getPersistentData().remove(K_FAKE);
+                data.list.remove(en);
+                data.setDirty();
+                debug(level, x, y, z, "the zombie did not die after all, revival dropped");
+                return;
+            }
+        }
         Entity corpse = null;
         double best = Double.MAX_VALUE;
         for (Entity c : level.getEntities((Entity) null, new AABB(x - 6, y - 4, z - 6, x + 6, y + 4, z + 6),
@@ -129,7 +176,7 @@ public final class UndreadEvents {
         }
         CompoundTag bodyTag = null;
         boolean ready = rising;   // gets up once the body is healed to its cap (after the minimum time down)
-        if (corpse != null) {
+        if (corpse != null && !fallback) {
             if (!rising) {
                 en.putDouble("x", corpse.getX());
                 en.putDouble("y", corpse.getY());
@@ -149,12 +196,12 @@ public final class UndreadEvents {
             }
         }
         data.setDirty();
-        if (corpse == null || BodyHeal.corpseBody(corpse) == null) ready = ready || level.getGameTime() >= en.getLong("wake");
+        if (fallback || corpse == null || BodyHeal.corpseBody(corpse) == null) ready = ready || level.getGameTime() >= en.getLong("wake");
         if (!ready) return;
 
         // ---- the same ragdoll gets up: its parts are blended from lying to standing, then the zombie takes over
         float yaw = 0.0F;
-        if (corpse != null && RagdollRise.canAnimate(corpse)) {
+        if (corpse != null && !fallback && RagdollRise.canAnimate(corpse)) {
             RagdollRise.Rise r = RISES.get(en);
             if (r == null) {
                 r = RagdollRise.begin(corpse, BodyHeal.corpseBody(corpse), groundY(level, corpse), level.getGameTime());
@@ -172,8 +219,13 @@ public final class UndreadEvents {
         // ---- wake up
         data.list.remove(en);
         Entity ent = EntityType.create(en.getCompound("z"), level).orElse(null);
-        if (!(ent instanceof Mob mob)) return;
+        if (!(ent instanceof Mob mob)) {
+            ZombieAIMod.LOGGER.warn("[undread] could not rebuild the zombie from its saved data");
+            return;
+        }
         if (corpse != null) corpse.discard();
+        Entity same = level.getEntity(mob.getUUID());   // the dead original, if it is somehow still there
+        if (same != null) same.discard();
         mob.moveTo(en.getDouble("x"), en.getDouble("y"), en.getDouble("zz"), yaw != 0.0F ? yaw : mob.getYRot(), 0.0F);
         mob.setYHeadRot(mob.getYRot());
         mob.yBodyRot = mob.getYRot();
@@ -183,8 +235,9 @@ public final class UndreadEvents {
             fd.putInt(BodyHeal.K_FULL, en.getInt("full"));
             fd.putInt(BodyHeal.K_LOW, en.getInt("low"));
         }
-        level.addFreshEntity(mob);
-        if (bodyTag != null) {
+        boolean added = level.addFreshEntity(mob);
+        debug(level, mob.getX(), mob.getY(), mob.getZ(), added ? "the zombie got up" : "the zombie could NOT be added (duplicate UUID?)");
+        if (bodyTag != null && added) {
             Object nb = BodyHeal.bodyOf(mob);
             if (nb != null) {
                 BodyHeal.loadBody(nb, bodyTag);

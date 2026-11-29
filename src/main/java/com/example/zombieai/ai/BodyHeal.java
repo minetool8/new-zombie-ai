@@ -19,7 +19,25 @@ import java.util.Random;
 public final class BodyHeal {
     private BodyHeal() {}
 
-    public static final boolean PIXELGORE = ModList.get().isLoaded("pixelgore");
+    /** Detected by its classes, not by a guessed mod id (the id of the jar is not known to be "pixelgore"). */
+    public static final boolean PIXELGORE = detect();
+    private static String failReason = "";
+
+    private static boolean detect() {
+        try {
+            Class.forName("com.pixelg.gore.body.BodyState", false, BodyHeal.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return ModList.get().isLoaded("pixelgore");
+        }
+    }
+
+    /** One line for the test command: is the PixelGore link working? */
+    public static String statusText() {
+        if (!PIXELGORE) return "PixelGore NOT found (classes com.pixelg.gore.* missing)";
+        if (!init()) return "PixelGore found but its API did not match: " + failReason;
+        return "PixelGore API OK";
+    }
     public static final String K_FULL = "zombieai_vfull";
     public static final String K_LOW = "zombieai_vlow";
     private static final Random RANDOM = new Random();
@@ -56,6 +74,7 @@ public final class BodyHeal {
             return true;
         } catch (ReflectiveOperationException | LinkageError e) {
             failed = true;
+            failReason = e.toString();
             ZombieAIMod.LOGGER.warn("PixelGore body healing / undread revival is off (API not found): {}", e.toString());
             return false;
         }
@@ -72,7 +91,10 @@ public final class BodyHeal {
 
     public static int count(Object body) throws ReflectiveOperationException {
         int n = 0;
-        for (Object p : parts) n += (Integer) count.invoke(grid.invoke(body, p));
+        for (Object p : parts) {
+            Object g = grid.invoke(body, p);
+            if (g != null) n += (Integer) count.invoke(g);   // a part without a grid counts as empty
+        }
         return n;
     }
 
