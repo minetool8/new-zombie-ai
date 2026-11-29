@@ -174,7 +174,7 @@ public final class UndreadEvents {
 
     /** Zombies currently playing the get-up animation (client-side pose); frozen in place until the end tick. */
     private static final java.util.Map<Mob, Long> RISING = new java.util.IdentityHashMap<>();
-    public static final int RISE_TICKS = 70;
+    public static final int RISE_TICKS = 148;
     private static final String K_RISING = "zombieai_rising";
 
     private static void tickRising(ServerLevel level) {
@@ -302,10 +302,9 @@ public final class UndreadEvents {
         if (corpse != null) {
             double gy = groundY(level, corpse);
             yaw = corpse.getYRot();
-            double rad = Math.toRadians(yaw);
-            // lying on its back, the body stretches behind the feet: feet go half a body length in front of the corpse centre
-            en.putDouble("x", corpse.getX() - Math.sin(rad) * 0.9);
-            en.putDouble("zz", corpse.getZ() + Math.cos(rad) * 0.9);
+            // the zombie stands where the corpse is; the client draws it lying with its hips on that very spot
+            en.putDouble("x", corpse.getX());
+            en.putDouble("zz", corpse.getZ());
             en.putDouble("y", gy);
             if (bodyTag == null && !fallback && BodyHeal.corpseBody(corpse) != null) bodyTag = BodyHeal.saveBody(BodyHeal.corpseBody(corpse));
         }
