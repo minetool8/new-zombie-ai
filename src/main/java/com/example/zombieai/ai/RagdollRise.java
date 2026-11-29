@@ -58,6 +58,8 @@ public final class RagdollRise {
         final float[] twitch = new float[16];       // twitch strength per part
         float headFreq, headAmp, phase;
         boolean warned;
+        boolean useLocal;                           // limbs follow the torso by their own offsets (skeleton data was not usable)
+        final Vec3[] lyLocal = new Vec3[16], stLocal = new Vec3[16];
         Vec3 lastWritten;                           // torso position written last tick (to notice somebody overwriting it)
         int overwrites;
     }
@@ -144,6 +146,10 @@ public final class RagdollRise {
                 && q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w > 0.5F;
     }
 
+    private static String fmt(Vec3 v) {
+        return v == null ? "null" : String.format(java.util.Locale.ROOT, "(%.2f, %.2f, %.2f)", v.x, v.y, v.z);
+    }
+
     private static boolean ok(Vec3 v) {
         return v != null && Double.isFinite(v.x) && Double.isFinite(v.y) && Double.isFinite(v.z);
     }
@@ -205,6 +211,31 @@ public final class RagdollRise {
             else if (ib == TORSO && ia >= 0 && ia != TORSO) { r.anchorTorso[ia] = (Vec3) local.get(pb); r.anchorPart[ia] = (Vec3) local.get(pa); }
         }
 
+        // ---- are the joint anchors usable? In the standing pose they must put every part exactly where PixelGore has it
+        double maxErr = 0.0;
+        int anchored = 0;
+        for (int i = 0; i < 16; i++) {
+            if (i == TORSO || r.anchorTorso[i] == null || r.anchorPart[i] == null || st.t[i] == null || st.t[TORSO] == null) continue;
+            Vec3 pred = st.t[TORSO].add(rot(st.q[TORSO], r.anchorTorso[i])).subtract(rot(st.q[i], r.anchorPart[i]));
+            maxErr = Math.max(maxErr, pred.distanceTo(st.t[i]));
+            anchored++;
+        }
+        boolean anchorsOk = anchored >= 3 && maxErr < 0.08;
+        ZombieAIMod.LOGGER.info("[undread] skeleton: {} anchored parts, worst mismatch {} blocks -> {}", anchored,
+                String.format(java.util.Locale.ROOT, "%.3f", maxErr), anchorsOk ? "using the joints" : "joints unusable, parts follow the torso by their offsets");
+        if (!anchorsOk) {
+            java.util.Arrays.fill(r.anchorTorso, null);
+            java.util.Arrays.fill(r.anchorPart, null);
+            r.useLocal = true;
+            Quaternionf lInv = new Quaternionf(r.lying.q[TORSO]).invert();
+            Quaternionf sInv = new Quaternionf(st.q[TORSO]).invert();
+            for (int i = 0; i < 16; i++) {
+                if (i == TORSO || r.lying.t[i] == null || st.t[i] == null) continue;
+                r.lyLocal[i] = rot(lInv, r.lying.t[i].subtract(r.lying.t[TORSO]));
+                r.stLocal[i] = rot(sInv, st.t[i].subtract(st.t[TORSO]));
+            }
+        }
+
         // ---- how it lies: front of the body (from the standing arms) in the lying pose
         java.util.Random rng = new java.util.Random(corpse.getUUID().getMostSignificantBits() ^ corpse.getUUID().getLeastSignificantBits());
         Quaternionf ql = r.lying.q[TORSO], qs = st.q[TORSO];
@@ -230,8 +261,14 @@ public final class RagdollRise {
                 double ang = Math.atan2(a.cross(b).dot(spineLying), a.dot(b));
                 if (Math.abs(ang) < bestAbs) { bestAbs = Math.abs(ang); best = ang; }
             }
-            r.q0 = new Quaternionf().rotateAxis((float) best, (float) spineLying.x, (float) spineLying.y, (float) spineLying.z).mul(ql);
-            r.rollEnd = 0.24F;
+            ZombieAIMod.LOGGER.info("[undread] roll: front {} spine {} spineStand {} turn {} deg", fmt(frontLying), fmt(spineLying), fmt(spineStand), Math.round(Math.toDegrees(best)));
+            if (ok(spineLying) && spineLying.lengthSqr() > 0.25 && Double.isFinite(best)) {
+                Vec3 ax = spineLying.normalize();
+                r.q0 = new Quaternionf().fromAxisAngleRad((float) ax.x, (float) ax.y, (float) ax.z, (float) best).mul(ql);
+                r.rollEnd = 0.24F;
+            } else {
+                ZombieAIMod.LOGGER.warn("[undread] roll: the spine direction of the lying body could not be worked out, no roll");
+            }
         }
         if (!ok(r.q0)) {
             ZombieAIMod.LOGGER.warn("[undread] rise math: roll target was invalid, using the lying rotation");
@@ -247,11 +284,17 @@ public final class RagdollRise {
         Vec3 hipLocal = null;
         int n = 0;
         for (int i : new int[]{R_LEG, L_LEG}) if (r.anchorTorso[i] != null) { hipLocal = hipLocal == null ? r.anchorTorso[i] : hipLocal.add(r.anchorTorso[i]); n++; }
-        hipLocal = n > 0 ? hipLocal.scale(1.0 / n) : spineLocal.scale(-0.3);
+        hipLocal = n > 0 ? hipLocal.scale(1.0 / n) : spineLocal.scale(-0.6 * Math.max(0.3, spineStand.length()));   // about a torso half-height below its centre
+        if (!ok(hipLocal) || hipLocal.length() > 1.0) {
+            ZombieAIMod.LOGGER.warn("[undread] hip point {} blocks from the torso centre is not believable, using the spine", String.format(java.util.Locale.ROOT, "%.2f", ok(hipLocal) ? hipLocal.length() : -1.0));
+            hipLocal = spineLocal.scale(-0.6 * Math.max(0.3, spineStand.length()));
+        }
         Vec3 t0 = r.lying.t[TORSO];
         r.pivot = t0.add(rot(r.q0, hipLocal));
         Vec3 swungEnd = r.pivot.add(rot(r.rTotal, t0.subtract(r.pivot)));
         r.corr = st.t[TORSO].subtract(swungEnd);
+        ZombieAIMod.LOGGER.info("[undread] swing about the hips: pivot {} blocks from the torso, end correction {} blocks",
+                String.format(java.util.Locale.ROOT, "%.2f", r.pivot.distanceTo(t0)), String.format(java.util.Locale.ROOT, "%.2f", r.corr.length()));
         if (!ok(r.pivot) || !ok(r.corr)) {
             ZombieAIMod.LOGGER.warn("[undread] rise math: pivot/correction invalid, using the torso position");
             r.pivot = t0;
@@ -367,7 +410,10 @@ public final class RagdollRise {
                             (float) Math.toRadians(a * Math.sin(age * 1.1F + i))).mul(q).normalize();
                 }
                 // position: the joint on the part sits exactly on the joint on the torso
-                if (r.anchorTorso[i] != null && r.anchorPart[i] != null) {
+                if (r.useLocal && r.lyLocal[i] != null && r.stLocal[i] != null) {
+                    Vec3 loc = r.lyLocal[i].lerp(r.stLocal[i], smooth(pe));
+                    pos = tT.add(rot(qT, loc));
+                } else if (r.anchorTorso[i] != null && r.anchorPart[i] != null) {
                     pos = tT.add(rot(qT, r.anchorTorso[i])).subtract(rot(q, r.anchorPart[i]));
                 } else {
                     pos = r.lying.t[i].lerp(r.standing.t[i], smooth(t));

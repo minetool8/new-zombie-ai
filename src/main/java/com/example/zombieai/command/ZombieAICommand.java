@@ -189,7 +189,7 @@ public final class ZombieAICommand {
                 net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE, 20 * 60 * 5, 0, false, false));
         level.addFreshEntity(z);
         src.sendSuccess(() -> Component.literal("Undread zombie spawned. Shoot its body until the damage adds up to its health ("
-                + (int) z.getMaxHealth() + "): it dies, heals, and gets up. [build 11] " + com.example.zombieai.ai.BodyHeal.statusText()
+                + (int) z.getMaxHealth() + "): it dies, heals, and gets up. [build 13] " + com.example.zombieai.ai.BodyHeal.statusText()
                 + ". (Turn on hitDebug in the config to see each step in chat.)"), false);
         return 1;
     }
