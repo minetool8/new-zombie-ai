@@ -72,6 +72,9 @@ public final class ZombieAIConfig {
     public static final ForgeConfigSpec.IntValue UNDREAD_RISE_SECONDS;
     public static final ForgeConfigSpec.DoubleValue UNDREAD_CORPSE_HEAL_VOXELS_PER_SECOND;
     public static final ForgeConfigSpec.IntValue UNDREAD_MAX_DOWN_SECONDS;
+    public static final ForgeConfigSpec.IntValue UNDREAD_HEAL_MIN_SECONDS;
+    public static final ForgeConfigSpec.IntValue UNDREAD_HEAL_MAX_SECONDS;
+    public static final ForgeConfigSpec.IntValue UNDREAD_GET_UP_SECONDS;
     public static final ForgeConfigSpec.BooleanValue BODY_HEAL_ENABLED;
     public static final ForgeConfigSpec.IntValue BODY_HEAL_DELAY_SECONDS;
     public static final ForgeConfigSpec.DoubleValue BODY_HEAL_VOXELS_PER_SECOND;
@@ -408,6 +411,13 @@ public final class ZombieAIConfig {
                 .defineInRange("undreadCorpseHealVoxelsPerSecond", 60.0, 1.0, 5000.0);
         UNDREAD_MAX_DOWN_SECONDS = b.comment("Safety limit: it gets up after this long even if the body is not healed yet.")
                 .defineInRange("undreadMaxDownSeconds", 300, 10, 7200);
+        UNDREAD_HEAL_MIN_SECONDS = b.comment("A lying undread zombie heals for at least this long (seconds): a lightly damaged body takes this long to heal to its cap.")
+                .defineInRange("undreadHealMinSeconds", 30, 3, 3600);
+        UNDREAD_HEAL_MAX_SECONDS = b.comment("A badly damaged body takes this long to heal to its cap (seconds). In between, the time scales with the damage.",
+                        "The zombie never gets up before the body is healed to the cap (bodyHealMaxFraction, 80%).")
+                .defineInRange("undreadHealMaxSeconds", 50, 3, 3600);
+        UNDREAD_GET_UP_SECONDS = b.comment("How long the get-up animation of an undread zombie lasts (seconds; each zombie varies a little).")
+                .defineInRange("undreadGetUpSeconds", 14, 4, 90);
         UNDREAD_RISE_SECONDS = b.comment("How long the get-up animation of an undread zombie lasts (twitching, head shaking, dragging itself up).")
                 .defineInRange("undreadRiseSeconds", 6, 2, 30);
         HIT_DEBUG = b.comment("Debug: tells the attacking player in chat how every hit on a zombie was judged (head / body / no place).")

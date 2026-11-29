@@ -129,7 +129,7 @@ public final class UndreadEvents {
         CompoundTag t = new CompoundTag();
         mob.saveWithoutId(t);
         t.putString("id", EntityType.getKey(mob.getType()).toString());
-        for (String k : new String[]{"DeathTime", "HurtTime", "Fire", "Motion", "ActiveEffects"}) t.remove(k);
+        for (String k : new String[]{"DeathTime", "HurtTime", "Fire", "Motion", "ActiveEffects", "ForgeCaps"}) t.remove(k);   // fresh capabilities: the body is loaded from the corpse
         t.putFloat("Health", mob.getMaxHealth());
         CompoundTag fd = t.getCompound("ForgeData");
         fd.remove(K_DMG);
@@ -143,12 +143,12 @@ public final class UndreadEvents {
         entry.putDouble("x", mob.getX());
         entry.putDouble("y", mob.getY());
         entry.putDouble("zz", mob.getZ());
-        entry.putLong("wake", now + ZombieAIConfig.UNDREAD_REVIVE_SECONDS.get() * 20L);
+        entry.putLong("wake", now + ZombieAIConfig.UNDREAD_HEAL_MIN_SECONDS.get() * 20L);
         entry.putLong("maxwake", now + ZombieAIConfig.UNDREAD_MAX_DOWN_SECONDS.get() * 20L);
         entry.putInt("full", fd.getInt(BodyHeal.K_FULL));
         entry.putInt("low", -1);
         Data.get(level).add(entry);
-        debug(level, mob, "zombie fell, it will get up in " + ZombieAIConfig.UNDREAD_REVIVE_SECONDS.get() + "+ s");
+        debug(level, mob, "zombie fell, it heals for " + ZombieAIConfig.UNDREAD_HEAL_MIN_SECONDS.get() + "-" + ZombieAIConfig.UNDREAD_HEAL_MAX_SECONDS.get() + " s before it can get up");
     }
 
     // ------------------------------------------------------------------ the dead heal and get up
@@ -213,10 +213,23 @@ public final class UndreadEvents {
                 int low = en.getInt("low") < 0 ? cur : Math.min(en.getInt("low"), cur);
                 en.putInt("full", full);
                 en.putInt("low", low);
-                if (BodyHeal.healLimited(body, BodyHeal.corpseVoxelsPerStep(), full, low) > 0) BodyHeal.syncCorpse(corpse);
+                long now = level.getGameTime();
+                if (!en.contains("rate")) {   // first look at the corpse: how long the healing takes follows from how much is missing
+                    double lost = full > 0 ? (double) (full - low) / full : 0.0;
+                    int mn = ZombieAIConfig.UNDREAD_HEAL_MIN_SECONDS.get();
+                    int mx = Math.max(mn, ZombieAIConfig.UNDREAD_HEAL_MAX_SECONDS.get());
+                    double secs = mn + (mx - mn) * Math.max(0.0, Math.min(1.0, lost / 0.5));
+                    int deficit = Math.max(1, BodyHeal.ceiling(full, low) - cur);
+                    en.putInt("rate", Math.max(1, (int) Math.ceil(deficit / (secs * 2.0))));   // voxels per 10-tick step
+                    en.putLong("wake", now + (long) (secs * 20.0));
+                    debug(level, x, y, z, String.format(java.util.Locale.ROOT, "body %d/%d voxels (%.0f%% lost): heals %d voxels to the cap in %.0f s",
+                            cur, full, lost * 100.0, deficit, secs));
+                }
+                if (BodyHeal.healLimited(body, en.getInt("rate"), full, low) > 0) BodyHeal.syncCorpse(corpse);
                 bodyTag = BodyHeal.saveBody(body);
-                boolean healed = BodyHeal.count(body) >= BodyHeal.ceiling(full, low) - 2;   // only small holes are left
-                ready = (healed && level.getGameTime() >= en.getLong("wake")) || level.getGameTime() >= en.getLong("maxwake");
+                int tolerance = Math.max(2, (full - low) / 100);
+                boolean healed = BodyHeal.count(body) >= BodyHeal.ceiling(full, low) - tolerance;   // healed to the cap
+                ready = (healed && now >= en.getLong("wake")) || now >= en.getLong("maxwake");
             }
         }
         data.setDirty();
@@ -246,6 +259,7 @@ public final class UndreadEvents {
         }
 
         // ---- wake up
+        debug(level, x, y, z, "waking the zombie now");
         data.list.remove(en);
         Entity ent = EntityType.create(en.getCompound("z"), level).orElse(null);
         if (!(ent instanceof Mob mob)) {
@@ -264,6 +278,7 @@ public final class UndreadEvents {
             fd.putInt(BodyHeal.K_FULL, en.getInt("full"));
             fd.putInt(BodyHeal.K_LOW, en.getInt("low"));
         }
+        ZombieAIMod.LOGGER.info("[undread] adding the revived zombie");
         boolean added = level.addFreshEntity(mob);
         debug(level, mob.getX(), mob.getY(), mob.getZ(), added ? "the zombie got up" : "the zombie could NOT be added (duplicate UUID?)");
         if (bodyTag != null && added) {

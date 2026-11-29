@@ -240,7 +240,7 @@ public final class RagdollRise {
         }
         float tail = r.keyT[base.length - 1];
         for (int k = 0; k < base.length; k++) r.keyT[k] /= tail;
-        int baseTicks = com.example.zombieai.config.ZombieAIConfig.UNDREAD_RISE_SECONDS.get() * 20;
+        int baseTicks = com.example.zombieai.config.ZombieAIConfig.UNDREAD_GET_UP_SECONDS.get() * 20;
         r.total = Math.max(30, (int) (baseTicks * (0.8F + rng.nextFloat() * 0.45F)));
         boolean down = r.variant == FACE_DOWN;
         r.delay[R_ARM] = (down ? -0.10F : 0.05F) + (rng.nextFloat() - 0.5F) * 0.08F;
@@ -252,6 +252,8 @@ public final class RagdollRise {
         r.headFreq = 0.8F + rng.nextFloat() * 0.5F;
         r.headAmp = 0.8F + rng.nextFloat() * 0.5F;
         r.phase = rng.nextFloat() * 6.28F;
+        ZombieAIMod.LOGGER.info("[undread] get-up animation starts: {} ticks, lying {}", r.total,
+                r.variant == FACE_UP ? "face up" : r.variant == FACE_DOWN ? "face down" : "on its side");
         return r;
     }
 
