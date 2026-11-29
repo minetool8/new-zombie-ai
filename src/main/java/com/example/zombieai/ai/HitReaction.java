@@ -56,14 +56,23 @@ public final class HitReaction {
             Projectile proj = (Projectile) direct;
             Vec3 v = proj.getDeltaMovement();
             Vec3 p = proj.position();
+            Vec3 eye = owner != null ? owner.getEyePosition() : null;
+            Vec3 mid = new Vec3(mob.getX(), mob.getY() + mob.getBbHeight() * 0.5, mob.getZ());
             if (v.lengthSqr() > 1.0E-6) {
                 dir = v.normalize();
-            } else if (owner != null) {
-                dir = mob.position().subtract(owner.position()).normalize();
+            } else if (eye != null) {
+                dir = mid.subtract(eye).normalize();
             } else {
                 dir = mob.getLookAngle();
             }
-            hit = box.inflate(0.1).clip(p.subtract(dir.scale(2.5)), p.add(dir.scale(1.5))).orElse(p);
+            // Fast bullets (TACZ) report a position that can be many blocks before the target when the hit is handled,
+            // so the whole line of flight is traced, not just a block or two around the reported position.
+            AABB big = box.inflate(0.1);
+            Vec3 found = big.clip(p.subtract(dir.scale(8.0)), p.add(dir.scale(96.0))).orElse(null);
+            if (found == null && eye != null) {
+                found = big.clip(eye, eye.add(owner.getLookAngle().scale(96.0))).orElse(null);
+            }
+            hit = found != null ? found : mid;   // never the stale bullet position: that gave heights above the zombie
         } else {
             LivingEntity attacker = (LivingEntity) owner;
             Vec3 eye = attacker.getEyePosition();
