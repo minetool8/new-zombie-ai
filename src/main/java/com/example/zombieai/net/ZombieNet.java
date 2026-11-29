@@ -24,6 +24,7 @@ public final class ZombieNet {
         done = true;
         CHANNEL.registerMessage(0, HitReactPacket.class, HitReactPacket::encode, HitReactPacket::decode, HitReactPacket::handle);
         CHANNEL.registerMessage(1, BottleActionPacket.class, BottleActionPacket::encode, BottleActionPacket::decode, BottleActionPacket::handle);
+        CHANNEL.registerMessage(2, RisePacket.class, RisePacket::encode, RisePacket::decode, RisePacket::handle);
     }
 
     public static void sendToTracking(Entity e, HitReactPacket p) {

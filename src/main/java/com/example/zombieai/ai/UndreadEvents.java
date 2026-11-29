@@ -156,7 +156,8 @@ public final class UndreadEvents {
     public static void onLevelTick(TickEvent.LevelTickEvent e) {
         if (e.phase != TickEvent.Phase.END || !(e.level instanceof ServerLevel level)) return;
         boolean slow = level.getGameTime() % 10 == 0;   // healing every 10 ticks, the get-up animation every tick
-        if (!slow && RISES.isEmpty()) return;
+        tickRising(level);
+        if (!slow) return;
         Data data = Data.get(level);
         if (data.list.isEmpty() || !BodyHeal.available()) return;
         for (CompoundTag en : new ArrayList<>(data.list)) {
@@ -166,17 +167,44 @@ public final class UndreadEvents {
                 // never lose the zombie: skip healing / animation from now on and just let it get up at the wake time
                 ZombieAIMod.LOGGER.warn("Undread step failed, falling back to a plain wake-up", ex);
                 en.putBoolean("fb", true);
-                RISES.remove(en);
                 data.setDirty();
             }
         }
     }
 
-    /** Get-up animations in progress (not saved: after a restart the rise simply starts again). */
-    private static final java.util.Map<CompoundTag, RagdollRise.Rise> RISES = new java.util.IdentityHashMap<>();
+    /** Zombies currently playing the get-up animation (client-side pose); frozen in place until the end tick. */
+    private static final java.util.Map<Mob, Long> RISING = new java.util.IdentityHashMap<>();
+    public static final int RISE_TICKS = 70;
+    private static final String K_RISING = "zombieai_rising";
+
+    private static void tickRising(ServerLevel level) {
+        if (RISING.isEmpty()) return;
+        long now = level.getGameTime();
+        RISING.entrySet().removeIf(en -> {
+            Mob m = en.getKey();
+            if (m.level() != level) return false;
+            if (!m.isAlive() || now >= en.getValue()) { endRise(m); return true; }
+            m.setDeltaMovement(0.0, Math.min(0.0, m.getDeltaMovement().y), 0.0);
+            return false;
+        });
+    }
+
+    private static void endRise(Mob m) {
+        m.setNoAi(false);
+        m.setInvulnerable(false);
+        m.setInvisible(false);
+        m.getPersistentData().remove(K_RISING);
+    }
+
+    /** A rising zombie that was saved mid-animation (server stopped) must not stay frozen. */
+    @SubscribeEvent
+    public static void onJoin(net.minecraftforge.event.entity.EntityJoinLevelEvent e) {
+        if (e.getLevel().isClientSide() || !(e.getEntity() instanceof Mob m)) return;
+        if (m.getPersistentData().getBoolean(K_RISING) && !RISING.containsKey(m)) endRise(m);
+    }
 
     private static void step(ServerLevel level, Data data, CompoundTag en, boolean slow) throws ReflectiveOperationException {
-        boolean rising = RISES.containsKey(en);
+        boolean rising = false;
         if (!rising && !slow) return;
         double x = en.getDouble("x"), y = en.getDouble("y"), z = en.getDouble("zz");
         if (!level.isLoaded(net.minecraft.core.BlockPos.containing(x, y, z))) return;   // waits until the area loads
@@ -223,7 +251,6 @@ public final class UndreadEvents {
                 if (hn >= 0 && hn < hprev - 1) {
                     debug(level, x, y, z, "its head was hit while it lay there (" + hprev + " -> " + hn + " voxels): it dies for good");
                     data.list.remove(en);
-                    RISES.remove(en);
                     data.setDirty();
                     return;   // no more keep-alive: the corpse despawns like any other
                 }
@@ -270,33 +297,17 @@ public final class UndreadEvents {
         if (fallback || corpse == null || BodyHeal.corpseBody(corpse) == null) ready = ready || level.getGameTime() >= en.getLong("wake");
         if (!ready) return;
 
-        // ---- the same ragdoll gets up: its parts are blended from lying to standing, then the zombie takes over
+        // ---- the zombie gets up: the corpse is replaced by a real zombie that lies down and rises (client-side animation)
         float yaw = 0.0F;
-        if (corpse != null && !fallback && !rising && !RagdollRise.canAnimate(corpse)) {
-            debug(level, x, y, z, "no get-up animation: " + RagdollRise.whyNot(corpse));
-        } else if (corpse == null && !fallback && !rising) {
-            debug(level, x, y, z, "no get-up animation: the corpse is gone (despawned before the zombie got up)");
-        }
-        if (rising && (corpse == null || fallback || !RagdollRise.canAnimate(corpse))) {
-            RagdollRise.Rise rr = RISES.get(en);
-            ZombieAIMod.LOGGER.warn("[undread] get-up animation INTERRUPTED after {} of {} ticks: corpse {}, fallback {}, canAnimate {}",
-                    rr == null ? -1 : level.getGameTime() - rr.start, rr == null ? -1 : rr.total,
-                    corpse == null ? "GONE" : "present", fallback, corpse != null && RagdollRise.canAnimate(corpse));
-            RISES.remove(en);
-        }
-        if (corpse != null && !fallback && RagdollRise.canAnimate(corpse)) {
-            RagdollRise.Rise r = RISES.get(en);
-            if (r == null) {
-                r = RagdollRise.begin(corpse, BodyHeal.corpseBody(corpse), groundY(level, corpse), level.getGameTime());
-                if (r != null) RISES.put(en, r);
-            }
-            if (r != null) {
-                if (!RagdollRise.step(level, corpse, r, level.getGameTime())) return;
-                RISES.remove(en);
-                if (bodyTag == null) bodyTag = BodyHeal.saveBody(BodyHeal.corpseBody(corpse));
-                en.putDouble("y", r.feetY);
-                yaw = r.yaw;
-            }
+        if (corpse != null) {
+            double gy = groundY(level, corpse);
+            yaw = corpse.getYRot();
+            double rad = Math.toRadians(yaw);
+            // lying on its back, the body stretches behind the feet: feet go half a body length in front of the corpse centre
+            en.putDouble("x", corpse.getX() - Math.sin(rad) * 0.9);
+            en.putDouble("zz", corpse.getZ() + Math.cos(rad) * 0.9);
+            en.putDouble("y", gy);
+            if (bodyTag == null && !fallback && BodyHeal.corpseBody(corpse) != null) bodyTag = BodyHeal.saveBody(BodyHeal.corpseBody(corpse));
         }
 
         // ---- wake up, in separate steps so a problem can be traced to the step that causes it:
@@ -309,13 +320,12 @@ public final class UndreadEvents {
         final float fyaw = yaw;
         final CompoundTag fbody = bodyTag == null ? null : bodyTag.copy();
         final int ffull = en.getInt("full"), flow = en.getInt("low");
-        RISES.remove(en);
         if (corpse != null) {
             corpse.discard();
             ZombieAIMod.LOGGER.info("[undread] step 1/3: corpse removed");
         }
         net.minecraft.server.MinecraftServer srv = level.getServer();
-        srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 10, () -> spawnRevived(level, srv, zt, fx, fy, fz, fyaw, fbody, ffull, flow)));
+        srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 2, () -> spawnRevived(level, srv, zt, fx, fy, fz, fyaw, fbody, ffull, flow)));
     }
 
     private static void spawnRevived(ServerLevel level, net.minecraft.server.MinecraftServer srv, CompoundTag zt, double x, double y, double z,
@@ -339,7 +349,21 @@ public final class UndreadEvents {
             fd.putInt(BodyHeal.K_FULL, full);
             fd.putInt(BodyHeal.K_LOW, low);
         }
+        mob.setNoAi(true);
+        mob.setInvulnerable(true);
+        mob.setInvisible(true);   // until the clients are told to draw the get-up pose
+        mob.getPersistentData().putBoolean(K_RISING, true);
         boolean added = level.addFreshEntity(mob);
+        if (added) {
+            RISING.put(mob, level.getGameTime() + RISE_TICKS + 6L);
+            final Mob rm = mob;
+            srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 3, () -> {
+                if (!rm.isAlive()) return;
+                com.example.zombieai.net.ZombieNet.CHANNEL.send(net.minecraftforge.network.PacketDistributor.TRACKING_ENTITY.with(() -> rm),
+                        new com.example.zombieai.net.RisePacket(rm.getId(), RISE_TICKS));
+                rm.setInvisible(false);
+            }));
+        }
         debug(level, x, y, z, added ? "step 2/3: the zombie got up" : "step 2/3: the zombie could NOT be added (duplicate UUID?)");
         if (bodyTag != null && added) {
             final Mob fm = mob;

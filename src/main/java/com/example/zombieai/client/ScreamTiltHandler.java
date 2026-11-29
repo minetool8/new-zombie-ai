@@ -65,6 +65,17 @@ public class ScreamTiltHandler {
         }
         // what the renderer applies itself (+ the squeeze turn, which sits in front of it)
         float yawNow = 180.0F - Mth.rotLerp(pt, e.yBodyRotO, e.yBodyRot) + squeezeTurn;
+        float[] rise = RiseClient.pose(e, pt);
+        if (rise != null) {   // get-up pose: pivot at the feet, lying on the back -> standing
+            ps.pushPose();
+            ps.translate(0.0, rise[1], 0.0);
+            ps.mulPose(Axis.YP.rotationDegrees(yawNow));
+            ps.mulPose(Axis.XP.rotationDegrees(rise[0]));
+            ps.mulPose(Axis.ZP.rotationDegrees(rise[2]));
+            ps.mulPose(Axis.YP.rotationDegrees(-yawNow));
+            tiltPushed = true;
+            return;
+        }
         HitReactClient.Reaction r = HitReactClient.get(e, pt, AGE);
 
         // ---- upper body: knocked by a hit and / or leaning back to scream
