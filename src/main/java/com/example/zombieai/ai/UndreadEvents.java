@@ -225,6 +225,11 @@ public final class UndreadEvents {
 
         // ---- the same ragdoll gets up: its parts are blended from lying to standing, then the zombie takes over
         float yaw = 0.0F;
+        if (corpse != null && !fallback && !rising && !RagdollRise.canAnimate(corpse)) {
+            debug(level, x, y, z, "no get-up animation: " + RagdollRise.whyNot(corpse));
+        } else if (corpse == null && !fallback && !rising) {
+            debug(level, x, y, z, "no get-up animation: the corpse is gone (despawned before the zombie got up)");
+        }
         if (corpse != null && !fallback && RagdollRise.canAnimate(corpse)) {
             RagdollRise.Rise r = RISES.get(en);
             if (r == null) {
@@ -265,7 +270,16 @@ public final class UndreadEvents {
             Object nb = BodyHeal.bodyOf(mob);
             if (nb != null) {
                 BodyHeal.loadBody(nb, bodyTag);
-                BodyHeal.syncMob(mob, nb);
+                // a few ticks later: clients must know the new entity before PixelGore's body packet reaches them
+                net.minecraft.server.MinecraftServer srv = level.getServer();
+                final Mob fm = mob;
+                srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 10, () -> {
+                    try {
+                        if (fm.isAlive()) BodyHeal.syncMob(fm, BodyHeal.bodyOf(fm));
+                    } catch (ReflectiveOperationException | RuntimeException ex) {
+                        ZombieAIMod.LOGGER.warn("[undread] body sync after get-up failed", ex);
+                    }
+                }));
             }
         }
     }

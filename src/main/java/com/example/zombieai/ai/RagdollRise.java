@@ -91,13 +91,29 @@ public final class RagdollRise {
         }
     }
 
-    /** True when the corpse has an articulated ragdoll this class can animate. */
+    /** True when the corpse can be animated: its ragdoll exists on the server, or at least its synced pose has a torso. */
     public static boolean canAnimate(Entity corpse) {
         if (!BodyHeal.available() || !init()) return false;
         try {
-            return ragdollField.get(corpse) != null;
-        } catch (ReflectiveOperationException e) {
+            if (ragdollField.get(corpse) != null) return true;
+            return decode(corpse.getEntityData().get(poseAccessor)).t[TORSO] != null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
             return false;
+        }
+    }
+
+    /** Why the get-up animation cannot run (for the log). */
+    public static String whyNot(Entity corpse) {
+        if (!BodyHeal.available()) return "PixelGore link off";
+        if (!init()) return "ragdoll API did not match (see earlier warning)";
+        try {
+            Object rag = ragdollField.get(corpse);
+            CompoundTag tag = corpse.getEntityData().get(poseAccessor);
+            Pose p = decode(tag);
+            return "server ragdoll " + (rag == null ? "NULL" : "present") + ", synced pose mask=" + Integer.toHexString(p.mask)
+                    + " torso=" + (p.t[TORSO] != null);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return e.toString();
         }
     }
 
@@ -139,10 +155,15 @@ public final class RagdollRise {
             st.mask |= 1 << i;
         }
         r.standing = st;
-        if (r.lying.t[TORSO] == null || st.t[TORSO] == null) return null;
+        if (r.lying.t[TORSO] == null || st.t[TORSO] == null) {
+            ZombieAIMod.LOGGER.info("[undread] no get-up animation: lying pose mask={} (torso {}), standing pose mask={} (torso {})",
+                    Integer.toHexString(r.lying.mask), r.lying.t[TORSO] != null, Integer.toHexString(st.mask), st.t[TORSO] != null);
+            return null;
+        }
 
         // ---- skeleton: where every part is attached to the torso (PixelGore's own joints)
         Object rag = ragdollField.get(corpse);
+        if (rag == null) rag = standing;   // the server has no ragdoll of its own: the freshly built one has the same skeleton
         Field segF = rag.getClass().getDeclaredField("segments");
         segF.setAccessible(true);
         Field joF = rag.getClass().getDeclaredField("joints");
@@ -321,7 +342,8 @@ public final class RagdollRise {
             out.q[i] = q;
         }
         CompoundTag tag = encode(out);
-        applyPose.invoke(ragdollField.get(corpse), tag, corpse.position());
+        Object serverRag = ragdollField.get(corpse);
+        if (serverRag != null) applyPose.invoke(serverRag, tag, corpse.position());
         corpse.getEntityData().set(poseAccessor, tag);
         corpse.setDeltaMovement(Vec3.ZERO);
         atmosphere(level, corpse, age, r.total, t);
