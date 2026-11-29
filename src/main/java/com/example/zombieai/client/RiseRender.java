@@ -48,7 +48,10 @@ public final class RiseRender {
         if (tm == null) return;
         if (!(ev.getRenderer().getModel() instanceof HumanoidModel<?>)) return;
         boolean done = false;
-        if (!multipassBroken) {
+        // The part-by-part draw needs a renderer that only draws the visible model parts. PixelGore's renderer draws its whole
+        // voxel body on every call, which showed as several zombies stacked in one: with PixelGore the plain model is used.
+        if (!multipassBroken && !com.example.zombieai.ai.BodyHeal.PIXELGORE
+                && com.example.zombieai.config.ZombieAIConfig.RISE_MULTIPASS.get()) {
             try {
                 done = multipass(ev, e, tm, pt);
             } catch (RuntimeException | LinkageError ex) {

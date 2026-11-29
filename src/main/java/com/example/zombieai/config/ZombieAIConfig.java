@@ -75,6 +75,7 @@ public final class ZombieAIConfig {
     public static final ForgeConfigSpec.IntValue UNDREAD_HEAL_MIN_SECONDS;
     public static final ForgeConfigSpec.IntValue UNDREAD_HEAL_MAX_SECONDS;
     public static final ForgeConfigSpec.IntValue UNDREAD_GET_UP_SECONDS;
+    public static final ForgeConfigSpec.BooleanValue RISE_MULTIPASS;
     public static final ForgeConfigSpec.BooleanValue BODY_HEAL_ENABLED;
     public static final ForgeConfigSpec.IntValue BODY_HEAL_DELAY_SECONDS;
     public static final ForgeConfigSpec.DoubleValue BODY_HEAL_VOXELS_PER_SECOND;
@@ -416,6 +417,9 @@ public final class ZombieAIConfig {
         UNDREAD_HEAL_MAX_SECONDS = b.comment("A badly damaged body takes this long to heal to its cap (seconds). In between, the time scales with the damage.",
                         "The zombie never gets up before the body is healed to the cap (bodyHealMaxFraction, 80%).")
                 .defineInRange("undreadHealMaxSeconds", 50, 3, 3600);
+        RISE_MULTIPASS = b.comment("Draw the get-up with the zombie's own renderer, part by part (keeps resource pack / Entity Model Features models).",
+                        "Turn this off if you ever see several zombies stacked in one while it gets up. Never used when PixelGore is installed.")
+                .define("riseMultipass", true);
         UNDREAD_GET_UP_SECONDS = b.comment("How long the get-up animation of an undread zombie lasts (seconds; each zombie varies a little).")
                 .defineInRange("undreadGetUpSeconds", 14, 4, 90);
         UNDREAD_RISE_SECONDS = b.comment("How long the get-up animation of an undread zombie lasts (twitching, head shaking, dragging itself up).")
