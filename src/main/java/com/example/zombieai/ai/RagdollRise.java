@@ -57,6 +57,7 @@ public final class RagdollRise {
         final float[] delay = new float[16];        // when each part follows the torso
         final float[] twitch = new float[16];       // twitch strength per part
         float headFreq, headAmp, phase;
+        boolean warned;
         Vec3 lastWritten;                           // torso position written last tick (to notice somebody overwriting it)
         int overwrites;
     }
@@ -126,10 +127,25 @@ public final class RagdollRise {
     }
 
     private static Quaternionf scaled(Quaternionf q, float k) {   // rotation q applied k times (k may be above 1)
+        // Done by hand: JOML's AxisAngle4f(quaternion) gives a NaN axis when rounding pushes w just above 1.
         Quaternionf n = new Quaternionf(q).normalize();
+        if (Float.isNaN(n.x) || Float.isNaN(n.y) || Float.isNaN(n.z) || Float.isNaN(n.w)) return new Quaternionf();
         if (n.w < 0) n.set(-n.x, -n.y, -n.z, -n.w);
-        org.joml.AxisAngle4f aa = new org.joml.AxisAngle4f(n);
-        return new Quaternionf(new org.joml.AxisAngle4f(aa.angle * k, aa.x, aa.y, aa.z));
+        float w = Math.max(-1.0F, Math.min(1.0F, n.w));
+        float s = (float) Math.sqrt(Math.max(0.0F, 1.0F - w * w));
+        if (s < 1.0E-6F) return new Quaternionf();   // (almost) no rotation at all
+        float half = (float) Math.acos(w) * k;       // half of the angle, times k
+        float f = (float) Math.sin(half) / s;
+        return new Quaternionf(n.x * f, n.y * f, n.z * f, (float) Math.cos(half));
+    }
+
+    private static boolean ok(Quaternionf q) {
+        return q != null && Float.isFinite(q.x) && Float.isFinite(q.y) && Float.isFinite(q.z) && Float.isFinite(q.w)
+                && q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w > 0.5F;
+    }
+
+    private static boolean ok(Vec3 v) {
+        return v != null && Double.isFinite(v.x) && Double.isFinite(v.y) && Double.isFinite(v.z);
     }
 
     private static float smooth(float u) {
@@ -217,7 +233,16 @@ public final class RagdollRise {
             r.q0 = new Quaternionf().rotateAxis((float) best, (float) spineLying.x, (float) spineLying.y, (float) spineLying.z).mul(ql);
             r.rollEnd = 0.24F;
         }
+        if (!ok(r.q0)) {
+            ZombieAIMod.LOGGER.warn("[undread] rise math: roll target was invalid, using the lying rotation");
+            r.q0 = new Quaternionf(ql);
+            r.rollEnd = 0.0F;
+        }
         r.rTotal = new Quaternionf(qs).mul(new Quaternionf(r.q0).invert());
+        if (!ok(r.rTotal)) {
+            ZombieAIMod.LOGGER.warn("[undread] rise math: total rotation was invalid, using none");
+            r.rTotal = new Quaternionf();
+        }
         // hips: where the legs join the torso
         Vec3 hipLocal = null;
         int n = 0;
@@ -227,6 +252,11 @@ public final class RagdollRise {
         r.pivot = t0.add(rot(r.q0, hipLocal));
         Vec3 swungEnd = r.pivot.add(rot(r.rTotal, t0.subtract(r.pivot)));
         r.corr = st.t[TORSO].subtract(swungEnd);
+        if (!ok(r.pivot) || !ok(r.corr)) {
+            ZombieAIMod.LOGGER.warn("[undread] rise math: pivot/correction invalid, using the torso position");
+            r.pivot = t0;
+            r.corr = Vec3.ZERO;
+        }
 
         // ---- this zombie's own timing: jittered keyframes of the main rise (progress of the torso, 1 = upright)
         float[][] base = r.variant == FACE_DOWN
@@ -351,7 +381,24 @@ public final class RagdollRise {
             out.t[i] = pos;
             out.q[i] = q;
         }
-        CompoundTag tag = encode(out);
+        for (int i = 0; i < 16; i++) {   // never write a bad value: the client would draw nothing at all
+            if (out.t[i] == null) continue;
+            if (!ok(out.t[i]) || !ok(out.q[i])) {
+                if (!r.warned) {
+                    r.warned = true;
+                    ZombieAIMod.LOGGER.warn("[undread] rise math produced an invalid value for part {} at {}%, using the lying pose for it", i, Math.round(t * 100.0F));
+                }
+                out.t[i] = r.lying.t[i];
+                out.q[i] = new Quaternionf(r.lying.q[i]);
+            }
+        }
+        // Keep every other key PixelGore put in its pose tag (a counter, flags ...): a tag with only the parts in it can be
+        // taken as "no ragdoll" by the client, which would make the corpse vanish the moment the animation starts.
+        CompoundTag orig = corpse.getEntityData().get(poseAccessor);
+        CompoundTag tag = orig.copy();
+        CompoundTag enc = encode(out);
+        for (String k : enc.getAllKeys()) tag.put(k, enc.get(k));
+        if (r.lastWritten == null) ZombieAIMod.LOGGER.info("[undread] corpse pose tag keys: {}", orig.getAllKeys());
         Object serverRag = ragdollField.get(corpse);
         if (serverRag != null) applyPose.invoke(serverRag, tag, corpse.position());
         corpse.getEntityData().set(poseAccessor, tag);
