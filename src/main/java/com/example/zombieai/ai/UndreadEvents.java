@@ -364,7 +364,10 @@ public final class UndreadEvents {
         for (int i = 0; i < 4; i++) {
             net.minecraft.core.BlockPos b = p.below(i);
             net.minecraft.world.phys.shapes.VoxelShape s = level.getBlockState(b).getCollisionShape(level, b);
-            if (!s.isEmpty()) return b.getY() + s.max(net.minecraft.core.Direction.Axis.Y);
+            if (s.isEmpty()) continue;
+            double top = b.getY() + s.max(net.minecraft.core.Direction.Axis.Y);
+            if (top > corpse.getY() + 0.35) continue;   // a surface above the corpse is not the ground it lies on
+            return top;
         }
         return corpse.getY() - 0.3;
     }
