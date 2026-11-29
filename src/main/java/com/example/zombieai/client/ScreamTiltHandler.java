@@ -52,6 +52,7 @@ public class ScreamTiltHandler {
     public static void pre(RenderLivingEvent.Pre<?, ?> event) {
         LivingEntity e = event.getEntity();
         tiltPushed = false;
+        if (RiseRender.inPass) return;
         legsHidden = false;
         squeezePushed = false;
         if (event.isCanceled() || !ZombieScale.applies(e)) return;

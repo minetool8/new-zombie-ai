@@ -109,6 +109,34 @@ public final class BodyHeal {
         return low + (int) (ZombieAIConfig.BODY_HEAL_MAX_FRACTION.get() * Math.max(0, full - low));
     }
 
+    private static final String K_PMAX = "zombieai_pmax";
+
+    /** Remembers the most voxels each body part ever had (to tell broken legs from healthy ones). */
+    public static void trackParts(Object body, CompoundTag d) throws ReflectiveOperationException {
+        int[] mx = d.getIntArray(K_PMAX);
+        if (mx.length != parts.length) mx = new int[parts.length];
+        boolean ch = false;
+        for (int i = 0; i < parts.length; i++) {
+            Object g = grid.invoke(body, parts[i]);
+            int c = g == null ? 0 : (Integer) count.invoke(g);
+            if (c > mx[i]) { mx[i] = c; ch = true; }
+        }
+        if (ch) d.putIntArray(K_PMAX, mx);
+    }
+
+    /** A leg with less than half of the voxels it once had counts as broken. */
+    public static boolean legsBroken(Object body, CompoundTag d) throws ReflectiveOperationException {
+        int[] mx = d.getIntArray(K_PMAX);
+        if (mx.length != parts.length) return false;
+        for (int i = 0; i < parts.length; i++) {
+            if (!parts[i].toString().toUpperCase(java.util.Locale.ROOT).contains("LEG")) continue;
+            Object g = grid.invoke(body, parts[i]);
+            int c = g == null ? 0 : (Integer) count.invoke(g);
+            if (mx[i] >= 20 && c < mx[i] * 0.5) return true;
+        }
+        return false;
+    }
+
     private static Object headPart;
 
     /** Voxels left in the head (-1 when unknown). A drop while the zombie lies down means the head was hit. */
@@ -178,6 +206,7 @@ public final class BodyHeal {
             Object body = bodyOf(mob);
             if (body == null) return;
             CompoundTag d = mob.getPersistentData();
+            trackParts(body, d);
             int cur = count(body);
             int full = Math.max(d.getInt(K_FULL), cur);
             int low = d.contains(K_LOW) ? Math.min(d.getInt(K_LOW), cur) : cur;

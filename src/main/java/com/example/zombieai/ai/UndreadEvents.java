@@ -172,20 +172,70 @@ public final class UndreadEvents {
         }
     }
 
-    /** Zombies currently playing the get-up animation (client-side pose); frozen in place until the end tick. */
-    private static final java.util.Map<Mob, Long> RISING = new java.util.IdentityHashMap<>();
-    public static final int RISE_TICKS = 148;
+    /** A zombie that is getting up: frozen, and (for the crawling get-ups) moved along by the server. */
+    private static final class RiseState {
+        long sent = -1;            // game time the clients were told to start (-1: not yet)
+        int variant;
+        double ox, oy, oz;
+        float yaw;
+        float moved;
+    }
+
+    private static final java.util.Map<Mob, RiseState> RISING = new java.util.IdentityHashMap<>();
     private static final String K_RISING = "zombieai_rising";
+
+    private static boolean frozen(Mob m) {
+        RiseState st = RISING.get(m);
+        if (st == null) return false;
+        return st.sent < 0 || m.level().getGameTime() - st.sent < RiseMath.total(st.variant);
+    }
+
+    /** The zombie does not tick at all while it gets up: no walking, turning, following, no other mod's movement. */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onTickFreeze(net.minecraftforge.event.entity.living.LivingEvent.LivingTickEvent e) {
+        if (!(e.getEntity() instanceof Mob m) || m.level().isClientSide() || RISING.isEmpty()) return;
+        if (!frozen(m)) return;
+        try {
+            e.setCanceled(true);
+        } catch (UnsupportedOperationException ex) {
+            m.setDeltaMovement(0.0, 0.0, 0.0);
+        }
+    }
 
     private static void tickRising(ServerLevel level) {
         if (RISING.isEmpty()) return;
         long now = level.getGameTime();
         RISING.entrySet().removeIf(en -> {
             Mob m = en.getKey();
+            RiseState st = en.getValue();
             if (m.level() != level) return false;
-            if (!m.isAlive() || now >= en.getValue()) { endRise(m); return true; }
-            m.setDeltaMovement(0.0, Math.min(0.0, m.getDeltaMovement().y), 0.0);
-            return false;
+            if (!m.isAlive()) { endRise(m); return true; }
+            m.getNavigation().stop();
+            m.setTarget(null);
+            if (st.sent < 0) { m.setDeltaMovement(0.0, 0.0, 0.0); return false; }
+            long ticks = now - st.sent;
+            int total = RiseMath.total(st.variant);
+            if (ticks < total) {
+                m.setDeltaMovement(0.0, 0.0, 0.0);
+                m.setYRot(st.yaw);
+                m.yRotO = st.yaw;
+                m.yBodyRot = st.yaw;
+                m.yBodyRotO = st.yaw;
+                m.setYHeadRot(st.yaw);
+                m.yHeadRotO = st.yaw;
+                float d = RiseMath.dist(st.variant, ticks);   // the crawling get-ups really move forward
+                if (d > st.moved) {
+                    double rad = Math.toRadians(st.yaw);
+                    m.move(net.minecraft.world.entity.MoverType.SELF,
+                            new net.minecraft.world.phys.Vec3(-Math.sin(rad) * (d - st.moved), 0.0, Math.cos(rad) * (d - st.moved)));
+                    st.moved = d;
+                }
+                return false;
+            }
+            // done. Broken legs: the zombie is held (not frozen) until the crawl of the other mod has started
+            if (RiseMath.broken(st.variant) && ticks < total + 100 && m.getPose() != net.minecraft.world.entity.Pose.SWIMMING) return false;
+            endRise(m);
+            return true;
         });
     }
 
@@ -269,6 +319,7 @@ public final class UndreadEvents {
                     int mx = Math.max(mn, ZombieAIConfig.UNDREAD_HEAL_MAX_SECONDS.get());
                     double secs = mn + (mx - mn) * Math.max(0.0, Math.min(1.0, lost / 0.5));
                     int deficit = Math.max(1, BodyHeal.ceiling(full, low) - cur);
+                    en.putBoolean("lbk", BodyHeal.legsBroken(body, en.getCompound("z").getCompound("ForgeData")));   // broken legs: how it fell
                     en.putInt("rate", Math.max(1, (int) Math.ceil(deficit / (secs * 2.0))));   // voxels per 10-tick step
                     en.putLong("wake", now + (long) (secs * 20.0));
                     debug(level, x, y, z, String.format(java.util.Locale.ROOT, "body %d/%d voxels (%.0f%% lost): heals %d voxels to the cap in %.0f s",
@@ -299,9 +350,13 @@ public final class UndreadEvents {
 
         // ---- the zombie gets up: the corpse is replaced by a real zombie that lies down and rises (client-side animation)
         float yaw = 0.0F;
+        int variant = en.getBoolean("lbk") ? RiseMath.BROKEN_BACK : RiseMath.NORMAL;
         if (corpse != null) {
             double gy = groundY(level, corpse);
-            yaw = corpse.getYRot();
+            yaw = CorpseInfo.restYaw(corpse, corpse.getYRot());
+            boolean down = !fallback && CorpseInfo.faceDown(corpse, BodyHeal.corpseBody(corpse), gy, yaw);
+            variant = RiseMath.variant(en.getBoolean("lbk"), down);
+            debug(level, x, y, z, "get-up variation " + (variant + 1) + (en.getBoolean("lbk") ? " (broken legs)" : "") + (down ? " (on its stomach)" : ""));
             // the zombie stands where the corpse is; the client draws it lying with its hips on that very spot
             en.putDouble("x", corpse.getX());
             en.putDouble("zz", corpse.getZ());
@@ -317,6 +372,7 @@ public final class UndreadEvents {
         final CompoundTag zt = en.getCompound("z").copy();
         final double fx = en.getDouble("x"), fy = en.getDouble("y"), fz = en.getDouble("zz");
         final float fyaw = yaw;
+        final int fvar = variant;
         final CompoundTag fbody = bodyTag == null ? null : bodyTag.copy();
         final int ffull = en.getInt("full"), flow = en.getInt("low");
         if (corpse != null) {
@@ -324,11 +380,11 @@ public final class UndreadEvents {
             ZombieAIMod.LOGGER.info("[undread] step 1/3: corpse removed");
         }
         net.minecraft.server.MinecraftServer srv = level.getServer();
-        srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 2, () -> spawnRevived(level, srv, zt, fx, fy, fz, fyaw, fbody, ffull, flow)));
+        srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 2, () -> spawnRevived(level, srv, zt, fx, fy, fz, fyaw, fbody, ffull, flow, fvar)));
     }
 
     private static void spawnRevived(ServerLevel level, net.minecraft.server.MinecraftServer srv, CompoundTag zt, double x, double y, double z,
-                                     float yaw, CompoundTag bodyTag, int full, int low) {
+                                     float yaw, CompoundTag bodyTag, int full, int low, int variant) {
         Entity ent = EntityType.create(zt, level).orElse(null);
         if (!(ent instanceof Mob mob)) {
             ZombieAIMod.LOGGER.warn("[undread] could not rebuild the zombie from its saved data");
@@ -354,13 +410,18 @@ public final class UndreadEvents {
         mob.getPersistentData().putBoolean(K_RISING, true);
         boolean added = level.addFreshEntity(mob);
         if (added) {
-            RISING.put(mob, level.getGameTime() + RISE_TICKS + 6L);
+            RiseState st = new RiseState();
+            st.variant = variant;
+            st.ox = x; st.oy = y; st.oz = z;
+            st.yaw = mob.getYRot();
+            RISING.put(mob, st);
             final Mob rm = mob;
             srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 3, () -> {
                 if (!rm.isAlive()) return;
                 com.example.zombieai.net.ZombieNet.CHANNEL.send(net.minecraftforge.network.PacketDistributor.TRACKING_ENTITY.with(() -> rm),
-                        new com.example.zombieai.net.RisePacket(rm.getId(), RISE_TICKS));
+                        new com.example.zombieai.net.RisePacket(rm.getId(), RiseMath.total(variant), variant));
                 rm.setInvisible(false);
+                st.sent = level.getGameTime();
             }));
         }
         debug(level, x, y, z, added ? "step 2/3: the zombie got up" : "step 2/3: the zombie could NOT be added (duplicate UUID?)");

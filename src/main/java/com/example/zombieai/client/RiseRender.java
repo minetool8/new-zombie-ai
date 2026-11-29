@@ -12,70 +12,169 @@ import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Husk;
+import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RenderLivingEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
+import org.joml.Matrix3f;
+import org.joml.Matrix4f;
 
-/** Draws a getting-up zombie part by part (replaces its normal render while the rise runs). */
+/**
+ * Draws a getting-up zombie part by part. The zombie's OWN renderer does the drawing (so the model, textures and
+ * variations of resource packs / Entity Model Features / Entity Texture Features stay): it is called once per body part with
+ * only that part visible, and each time the part is moved to where the animation wants it. Armor and held items are left
+ * out while it gets up. If that fails, a plain vanilla-model draw is the fallback.
+ */
 @Mod.EventBusSubscriber(modid = ZombieAIMod.MODID, value = Dist.CLIENT)
 public final class RiseRender {
     private RiseRender() {}
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    /** True while the zombie's own renderer is being called by this class (other handlers should leave the draw alone). */
+    public static boolean inPass;
+    private static boolean multipassBroken;
+
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void pre(RenderLivingEvent.Pre<?, ?> ev) {
+        if (inPass) return;
         LivingEntity e = ev.getEntity();
         if (!ZombieScale.applies(e)) return;
         float pt = ev.getPartialTick();
-        float t = RiseClient.time(e, pt);
-        if (t < 0.0F) return;
-        if (!(ev.getRenderer().getModel() instanceof HumanoidModel<?> m)) return;
-        try {
-            RiseClient.Out o = RiseClient.pose(t);
-            ResourceLocation tex = ((EntityRenderer) ev.getRenderer()).getTextureLocation(e);
-            VertexConsumer vc = ev.getMultiBufferSource().getBuffer(RenderType.entityCutoutNoCull(tex));
-            int light = ev.getPackedLight();
-            int overlay = LivingEntityRenderer.getOverlayCoords(e, 0.0F);
-            float yaw = Mth.rotLerp(pt, e.yBodyRotO, e.yBodyRot);
-            float s = ZombieScale.of(e);
-            PoseStack ps = ev.getPoseStack();
-            ps.pushPose();
-            ps.scale(s, s, s);
-            if (e instanceof Husk) ps.scale(1.0625F, 1.0625F, 1.0625F);
-            ps.mulPose(Axis.YP.rotationDegrees(180.0F - yaw));
-            ps.translate(0.0F, 0.0F, o.shift);   // L frame: y up, z back, the zombie looks to -z
-
-            part(ps, vc, light, overlay, m.rightLeg, 0.119F, o.hipY, o.hipZ - o.shift, o.leg[0], 0, 0);
-            part(ps, vc, light, overlay, m.leftLeg, -0.119F, o.hipY, o.hipZ - o.shift, o.leg[1], 0, 0);
-            part(ps, vc, light, overlay, m.body, 0.0F, o.neckY, o.neckZ - o.shift, o.torso, 0, 0);
-            part(ps, vc, light, overlay, m.rightArm, 0.3125F, o.shoulderY[0], o.shoulderZ[0] - o.shift, o.arm[0], 0, 0);
-            part(ps, vc, light, overlay, m.leftArm, -0.3125F, o.shoulderY[1], o.shoulderZ[1] - o.shift, o.arm[1], 0, 0);
-            float hy = o.neckY, hz = o.neckZ - o.shift;
-            part(ps, vc, light, overlay, m.head, 0.0F, hy, hz, o.head, o.headYaw, o.headRoll);
-            part(ps, vc, light, overlay, m.hat, 0.0F, hy, hz, o.head, o.headYaw, o.headRoll);
-            ps.popPose();
-            ev.setCanceled(true);   // the normal render (and PixelGore's draw, when it respects this) is skipped
-        } catch (RuntimeException ex) {
-            ZombieAIMod.LOGGER.warn("Rise render failed: {}", ex.toString());
+        RiseClient.Time tm = RiseClient.time(e, pt);
+        if (tm == null) return;
+        if (!(ev.getRenderer().getModel() instanceof HumanoidModel<?>)) return;
+        boolean done = false;
+        if (!multipassBroken) {
+            try {
+                done = multipass(ev, e, tm, pt);
+            } catch (RuntimeException | LinkageError ex) {
+                multipassBroken = true;
+                inPass = false;
+                ZombieAIMod.LOGGER.warn("Get-up draw with the zombie's own renderer failed, using the plain model: {}", ex.toString());
+            }
         }
+        if (!done) {
+            try {
+                own(ev, e, tm, pt);
+            } catch (RuntimeException ex) {
+                ZombieAIMod.LOGGER.warn("Plain get-up draw failed: {}", ex.toString());
+                return;
+            }
+        }
+        ev.setCanceled(true);
     }
 
-    /** Draws one model part with its pivot at (x, y, z) of the L frame, leaning back by a degrees. */
+    private static float rad(float d) { return d * Mth.DEG_TO_RAD; }
+
+    private static final EquipmentSlot[] SLOTS = EquipmentSlot.values();
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static boolean multipass(RenderLivingEvent.Pre<?, ?> ev, LivingEntity e, RiseClient.Time tm, float pt) {
+        LivingEntityRenderer r = ev.getRenderer();
+        if (!(r.getModel() instanceof HumanoidModel m)) return false;
+        RiseClient.Out o = RiseClient.pose(tm.variant, tm.t);
+        float dz = tm.moved;
+        float s = ZombieScale.of(e);
+        float g = e instanceof Husk ? 1.0625F : 1.0F;
+        float sg = s * g;
+        float yaw = Mth.rotLerp(pt, e.yBodyRotO, e.yBodyRot);
+
+        // where the model puts every part by itself (idle pose): the draw is corrected from there to the animation's pose
+        m.prepareMobModel(e, 0.0F, 0.0F, pt);
+        m.setupAnim(e, 0.0F, 0.0F, e.tickCount + pt, 0.0F, 0.0F);
+        ModelPart[] parts = {m.rightLeg, m.leftLeg, m.body, m.rightArm, m.leftArm, m.head};
+        float[][] base = new float[6][];
+        for (int i = 0; i < 6; i++) base[i] = new float[]{parts[i].x, parts[i].y, parts[i].z, parts[i].xRot, parts[i].yRot, parts[i].zRot};
+        boolean[] vis = new boolean[7];
+        ModelPart[] all = {m.rightLeg, m.leftLeg, m.body, m.rightArm, m.leftArm, m.head, m.hat};
+        for (int i = 0; i < 7; i++) vis[i] = all[i].visible;
+
+        // joints (x, y, z), angle, splay, roll, own yaw
+        float[][] j = {
+                {0.119F, o.hipY, o.hipZ + dz, o.leg[0], o.legSplay[0], 0, 0},
+                {-0.119F, o.hipY, o.hipZ + dz, o.leg[1], o.legSplay[1], 0, 0},
+                {0.0F, o.neckY, o.neckZ + dz, o.torso, 0, 0, 0},
+                {0.3125F, o.shoulderY[0], o.shoulderZ[0] + dz, o.arm[0], o.armSplay[0], 0, 0},
+                {-0.3125F, o.shoulderY[1], o.shoulderZ[1] + dz, o.arm[1], o.armSplay[1], 0, 0},
+                {0.0F, o.neckY, o.neckZ + dz, o.head, 0, o.headRoll, o.headYaw}
+        };
+
+        ItemStack[] kept = new ItemStack[SLOTS.length];
+        for (int i = 0; i < SLOTS.length; i++) { kept[i] = e.getItemBySlot(SLOTS[i]); e.setItemSlot(SLOTS[i], ItemStack.EMPTY); }
+        PoseStack ps = ev.getPoseStack();
+        inPass = true;
+        try {
+            for (int p = 0; p < 6; p++) {
+                for (int i = 0; i < 7; i++) all[i].visible = false;
+                parts[p].visible = true;
+                if (p == 5) m.hat.visible = true;
+                float[] b = base[p];
+                Matrix4f mr = new Matrix4f().scale(-1.0F, -1.0F, 1.0F).scale(g).translate(0.0F, -1.501F, 0.0F)
+                        .translate(b[0] / 16.0F, b[1] / 16.0F, b[2] / 16.0F).rotateZYX(b[5], b[4], b[3]);
+                float[] q = j[p];
+                Matrix4f d = new Matrix4f().translate(sg * q[0], sg * q[1], sg * q[2])
+                        .rotateY(rad(q[4])).rotateZ(rad(q[5])).rotateX(rad(q[3])).rotateY(rad(q[6]))
+                        .scale(-1.0F, -1.0F, 1.0F).scale(sg);
+                Matrix4f x = d.mul(mr.invert(), new Matrix4f());
+                ps.pushPose();
+                ps.mulPose(Axis.YP.rotationDegrees(180.0F - yaw));
+                ps.last().pose().mul(x);
+                ps.last().normal().mul(x.normal(new Matrix3f()));
+                ps.mulPose(Axis.YP.rotationDegrees(yaw - 180.0F));
+                r.render(e, yaw, pt, ps, ev.getMultiBufferSource(), ev.getPackedLight());
+                ps.popPose();
+            }
+        } finally {
+            inPass = false;
+            for (int i = 0; i < 7; i++) all[i].visible = vis[i];
+            for (int i = 0; i < SLOTS.length; i++) e.setItemSlot(SLOTS[i], kept[i]);
+        }
+        return true;
+    }
+
+    /** Fallback: the vanilla model drawn directly (no pack models / textures variations). */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void own(RenderLivingEvent.Pre<?, ?> ev, LivingEntity e, RiseClient.Time tm, float pt) {
+        HumanoidModel<?> m = (HumanoidModel<?>) ev.getRenderer().getModel();
+        RiseClient.Out o = RiseClient.pose(tm.variant, tm.t);
+        float dz = tm.moved;
+        ResourceLocation tex = ((EntityRenderer) ev.getRenderer()).getTextureLocation(e);
+        VertexConsumer vc = ev.getMultiBufferSource().getBuffer(RenderType.entityCutoutNoCull(tex));
+        int light = ev.getPackedLight();
+        int overlay = LivingEntityRenderer.getOverlayCoords(e, 0.0F);
+        float yaw = Mth.rotLerp(pt, e.yBodyRotO, e.yBodyRot);
+        float s = ZombieScale.of(e);
+        PoseStack ps = ev.getPoseStack();
+        ps.pushPose();
+        ps.scale(s, s, s);
+        if (e instanceof Husk) ps.scale(1.0625F, 1.0625F, 1.0625F);
+        ps.mulPose(Axis.YP.rotationDegrees(180.0F - yaw));
+        part(ps, vc, light, overlay, m.rightLeg, 0.119F, o.hipY, o.hipZ + dz, o.leg[0], o.legSplay[0], 0, 0);
+        part(ps, vc, light, overlay, m.leftLeg, -0.119F, o.hipY, o.hipZ + dz, o.leg[1], o.legSplay[1], 0, 0);
+        part(ps, vc, light, overlay, m.body, 0.0F, o.neckY, o.neckZ + dz, o.torso, 0, 0, 0);
+        part(ps, vc, light, overlay, m.rightArm, 0.3125F, o.shoulderY[0], o.shoulderZ[0] + dz, o.arm[0], o.armSplay[0], 0, 0);
+        part(ps, vc, light, overlay, m.leftArm, -0.3125F, o.shoulderY[1], o.shoulderZ[1] + dz, o.arm[1], o.armSplay[1], 0, 0);
+        part(ps, vc, light, overlay, m.head, 0.0F, o.neckY, o.neckZ + dz, o.head, 0, o.headRoll, o.headYaw);
+        part(ps, vc, light, overlay, m.hat, 0.0F, o.neckY, o.neckZ + dz, o.head, 0, o.headRoll, o.headYaw);
+        ps.popPose();
+    }
+
     private static void part(PoseStack ps, VertexConsumer vc, int light, int overlay, ModelPart p,
-                             float x, float y, float z, float a, float yawDeg, float rollDeg) {
+                             float x, float y, float z, float a, float splay, float roll, float yawDeg) {
         p.resetPose();
         p.setPos(0.0F, 0.0F, 0.0F);
         p.setRotation(0.0F, 0.0F, 0.0F);
         ps.pushPose();
         ps.translate(x, y, z);
-        ps.mulPose(Axis.ZP.rotationDegrees(rollDeg));
+        ps.mulPose(Axis.YP.rotationDegrees(splay));
+        ps.mulPose(Axis.ZP.rotationDegrees(roll));
         ps.mulPose(Axis.XP.rotationDegrees(a));
         ps.mulPose(Axis.YP.rotationDegrees(yawDeg));
-        ps.scale(-1.0F, -1.0F, 1.0F);   // model space: x flipped, y down
+        ps.scale(-1.0F, -1.0F, 1.0F);
         p.render(ps, vc, light, overlay);
         ps.popPose();
         p.resetPose();

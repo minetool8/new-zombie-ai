@@ -15,6 +15,7 @@ public final class ClientScaleHandler {
 
     @SubscribeEvent
     public static void onRenderPre(RenderLivingEvent.Pre<?, ?> event) {
+        if (RiseRender.inPass) return;   // the get-up draw does its own scaling
         LivingEntity entity = event.getEntity();
         if (!ZombieScale.applies(entity)) return;
         float s = ZombieScale.of(entity);
