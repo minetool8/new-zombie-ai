@@ -192,11 +192,18 @@ public final class UndreadEvents {
             }
         }
         Entity corpse = null;
+        if (en.contains("cu")) {   // the corpse found earlier, by its own id: it can be anywhere, it may even have drifted
+            Entity byId = level.getEntity(java.util.UUID.fromString(en.getString("cu")));
+            if (byId != null && BodyHeal.corpseClass.isInstance(byId) && !byId.isRemoved()) corpse = byId;
+        }
         double best = Double.MAX_VALUE;
-        for (Entity c : level.getEntities((Entity) null, new AABB(x - 6, y - 4, z - 6, x + 6, y + 4, z + 6),
-                c -> BodyHeal.corpseClass.isInstance(c))) {
-            double dd = c.distanceToSqr(x, y, z);
-            if (dd < best) { best = dd; corpse = c; }
+        if (corpse == null && !rising) {
+            for (Entity c : level.getEntities((Entity) null, new AABB(x - 6, y - 4, z - 6, x + 6, y + 4, z + 6),
+                    c -> BodyHeal.corpseClass.isInstance(c))) {
+                double dd = c.distanceToSqr(x, y, z);
+                if (dd < best) { best = dd; corpse = c; }
+            }
+            if (corpse != null) en.putString("cu", corpse.getUUID().toString());
         }
         CompoundTag bodyTag = null;
         boolean ready = rising;   // gets up once the body is healed to its cap (after the minimum time down)
@@ -270,6 +277,13 @@ public final class UndreadEvents {
         } else if (corpse == null && !fallback && !rising) {
             debug(level, x, y, z, "no get-up animation: the corpse is gone (despawned before the zombie got up)");
         }
+        if (rising && (corpse == null || fallback || !RagdollRise.canAnimate(corpse))) {
+            RagdollRise.Rise rr = RISES.get(en);
+            ZombieAIMod.LOGGER.warn("[undread] get-up animation INTERRUPTED after {} of {} ticks: corpse {}, fallback {}, canAnimate {}",
+                    rr == null ? -1 : level.getGameTime() - rr.start, rr == null ? -1 : rr.total,
+                    corpse == null ? "GONE" : "present", fallback, corpse != null && RagdollRise.canAnimate(corpse));
+            RISES.remove(en);
+        }
         if (corpse != null && !fallback && RagdollRise.canAnimate(corpse)) {
             RagdollRise.Rise r = RISES.get(en);
             if (r == null) {
@@ -285,44 +299,62 @@ public final class UndreadEvents {
             }
         }
 
-        // ---- wake up
+        // ---- wake up, in separate steps so a problem can be traced to the step that causes it:
+        //      1. the corpse is removed  2. ten ticks later the zombie is added  3. ten ticks later it gets its healed body
         debug(level, x, y, z, "waking the zombie now");
         data.list.remove(en);
-        Entity ent = EntityType.create(en.getCompound("z"), level).orElse(null);
+        data.setDirty();
+        final CompoundTag zt = en.getCompound("z").copy();
+        final double fx = en.getDouble("x"), fy = en.getDouble("y"), fz = en.getDouble("zz");
+        final float fyaw = yaw;
+        final CompoundTag fbody = bodyTag == null ? null : bodyTag.copy();
+        final int ffull = en.getInt("full"), flow = en.getInt("low");
+        RISES.remove(en);
+        if (corpse != null) {
+            corpse.discard();
+            ZombieAIMod.LOGGER.info("[undread] step 1/3: corpse removed");
+        }
+        net.minecraft.server.MinecraftServer srv = level.getServer();
+        srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 10, () -> spawnRevived(level, srv, zt, fx, fy, fz, fyaw, fbody, ffull, flow)));
+    }
+
+    private static void spawnRevived(ServerLevel level, net.minecraft.server.MinecraftServer srv, CompoundTag zt, double x, double y, double z,
+                                     float yaw, CompoundTag bodyTag, int full, int low) {
+        Entity ent = EntityType.create(zt, level).orElse(null);
         if (!(ent instanceof Mob mob)) {
             ZombieAIMod.LOGGER.warn("[undread] could not rebuild the zombie from its saved data");
             return;
         }
-        if (corpse != null) corpse.discard();
         Entity same = level.getEntity(mob.getUUID());   // the dead original, if it is somehow still there
-        if (same != null) same.discard();
-        mob.moveTo(en.getDouble("x"), en.getDouble("y"), en.getDouble("zz"), yaw != 0.0F ? yaw : mob.getYRot(), 0.0F);
+        if (same != null) {
+            ZombieAIMod.LOGGER.info("[undread] removing the dead original ({})", same.getClass().getSimpleName());
+            same.discard();
+        }
+        mob.moveTo(x, y, z, yaw != 0.0F ? yaw : mob.getYRot(), 0.0F);
         mob.setYHeadRot(mob.getYRot());
         mob.yBodyRot = mob.getYRot();
         mob.setHealth(mob.getMaxHealth());
         CompoundTag fd = mob.getPersistentData();
-        if (en.getInt("low") >= 0) {
-            fd.putInt(BodyHeal.K_FULL, en.getInt("full"));
-            fd.putInt(BodyHeal.K_LOW, en.getInt("low"));
+        if (low >= 0) {
+            fd.putInt(BodyHeal.K_FULL, full);
+            fd.putInt(BodyHeal.K_LOW, low);
         }
-        ZombieAIMod.LOGGER.info("[undread] adding the revived zombie");
         boolean added = level.addFreshEntity(mob);
-        debug(level, mob.getX(), mob.getY(), mob.getZ(), added ? "the zombie got up" : "the zombie could NOT be added (duplicate UUID?)");
+        debug(level, x, y, z, added ? "step 2/3: the zombie got up" : "step 2/3: the zombie could NOT be added (duplicate UUID?)");
         if (bodyTag != null && added) {
-            Object nb = BodyHeal.bodyOf(mob);
-            if (nb != null) {
-                BodyHeal.loadBody(nb, bodyTag);
-                // a few ticks later: clients must know the new entity before PixelGore's body packet reaches them
-                net.minecraft.server.MinecraftServer srv = level.getServer();
-                final Mob fm = mob;
-                srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 10, () -> {
-                    try {
-                        if (fm.isAlive()) BodyHeal.syncMob(fm, BodyHeal.bodyOf(fm));
-                    } catch (ReflectiveOperationException | RuntimeException ex) {
-                        ZombieAIMod.LOGGER.warn("[undread] body sync after get-up failed", ex);
-                    }
-                }));
-            }
+            final Mob fm = mob;
+            srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 10, () -> {
+                try {
+                    if (!fm.isAlive()) return;
+                    Object nb = BodyHeal.bodyOf(fm);
+                    if (nb == null) return;
+                    BodyHeal.loadBody(nb, bodyTag);
+                    BodyHeal.syncMob(fm, nb);
+                    ZombieAIMod.LOGGER.info("[undread] step 3/3: healed body loaded and synced");
+                } catch (ReflectiveOperationException | RuntimeException ex) {
+                    ZombieAIMod.LOGGER.warn("[undread] body load after get-up failed", ex);
+                }
+            }));
         }
     }
 
