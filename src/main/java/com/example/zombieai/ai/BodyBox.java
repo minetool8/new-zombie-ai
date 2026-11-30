@@ -51,6 +51,64 @@ public final class BodyBox {
         if (CURRENT.remove(mob) != null) resetBox(mob);
     }
 
+    /** One round bone of the body: a segment from a to b with a radius. */
+    public record Bone(Vec3 a, Vec3 b, double r) {
+        public double distanceTo(Vec3 p) {
+            Vec3 ab = b.subtract(a);
+            double l2 = ab.lengthSqr();
+            double t = l2 < 1.0E-9 ? 0.0 : Mth.clamp(p.subtract(a).dot(ab) / l2, 0.0, 1.0);
+            return p.distanceTo(a.add(ab.scale(t))) - r;
+        }
+    }
+
+    public static final class Body {
+        public Bone head, torso;
+        public Bone[] arms = new Bone[2], legs = new Bone[2];
+        public AABB box;
+
+        /** Walks a ray through the animated body: where it first touches a bone (or, if it only grazes, its closest approach). */
+        public Contact trace(Vec3 from, Vec3 to) {
+            Vec3 dir = to.subtract(from);
+            double len = dir.length();
+            if (len < 1.0E-6) return new Contact(from, zone(from));
+            Vec3 d = dir.scale(1.0 / len);
+            double start = 0.0, end = len;
+            AABB big = box.inflate(0.15);
+            if (!big.contains(from)) {
+                java.util.Optional<Vec3> in = big.clip(from, to);
+                if (in.isEmpty()) {
+                    Vec3 q = from.add(d.scale(Math.min(len, 1.0)));
+                    return new Contact(q, zone(q));
+                }
+                start = in.get().distanceTo(from);
+                java.util.Optional<Vec3> out = big.clip(to, from);
+                end = out.isPresent() ? out.get().distanceTo(from) : len;
+            }
+            Vec3 bestP = from.add(d.scale(start));
+            double bestD = Double.MAX_VALUE;
+            for (double s = start; s <= end + 1.0E-6; s += 0.03) {
+                Vec3 p = from.add(d.scale(s));
+                double dist = nearest(p);
+                if (dist <= 0.0) return new Contact(p, zone(p));
+                if (dist < bestD) { bestD = dist; bestP = p; }
+            }
+            return new Contact(bestP, zone(bestP));
+        }
+
+        private double nearest(Vec3 p) {
+            return Math.min(Math.min(Math.min(head.distanceTo(p), torso.distanceTo(p)), Math.min(arms[0].distanceTo(p), arms[1].distanceTo(p))),
+                    Math.min(legs[0].distanceTo(p), legs[1].distanceTo(p)));
+        }
+
+        /** 1 = head, 0 = anything else of the body. The bone closest to the point wins; the head wins ties. */
+        public int zone(Vec3 p) {
+            double dh = head.distanceTo(p);
+            double best = Math.min(Math.min(torso.distanceTo(p), arms[0].distanceTo(p)), Math.min(arms[1].distanceTo(p),
+                    Math.min(legs[0].distanceTo(p), legs[1].distanceTo(p))));
+            return dh <= best + 0.04 ? 1 : 0;
+        }
+    }
+
     /** Scale the model is drawn with (same as the client's pose draw). */
     public static float scaleOf(Mob mob) {
         return ZombieScale.of(mob) * (mob instanceof Husk ? 1.0625F : 1.0F);
