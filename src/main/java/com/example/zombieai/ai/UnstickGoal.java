@@ -65,7 +65,7 @@ public class UnstickGoal extends Goal {
     public void tick() {
         if (!mob.isAlive() || mob.level().isClientSide()) return;
         ticks++;
-        if (perception.isScreaming()) {
+        if (perception.isScreaming() || HeadStagger.active(mob)) {
             cancelRoute();
             return;
         }

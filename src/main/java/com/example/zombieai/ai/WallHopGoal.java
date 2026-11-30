@@ -71,7 +71,7 @@ public class WallHopGoal extends Goal {
             assistInAir();
             return;
         }
-        if (perception.isScreaming()) return;
+        if (perception.isScreaming() || HeadStagger.active(mob)) return;
 
         Vec3 goal = goalPoint();
         if (goal == null) {

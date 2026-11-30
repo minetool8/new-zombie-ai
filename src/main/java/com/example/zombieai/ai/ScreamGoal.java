@@ -10,13 +10,12 @@ import net.minecraft.world.entity.ai.goal.Goal;
 import java.util.EnumSet;
 
 /**
- * The scream, in three parts:
- *  1. HOLD (2 s): the zombie stands still, back leaned backwards (client render hook), shivering (Minecraft's own
- *     freezing shake), head thrown up to the sky.
- *  2. SCREAM: the custom scream sound (several copies stacked = loud); the head whips around under the sky, the
- *     body stays locked in place (only the head moves). The zombies around are called.
- *  3. HOLD (2 s): it stays in the pose, then walks / runs on.
- * Only head rotation, the freeze shake and the sound are touched; walk, arm and attack animations are vanilla.
+ * The scream, in three parts (the pose is drawn by the client, see ReactClient):
+ *  1. PREPARE (2 s): arms start to lift, the upper body shifts a little, legs stay planted.
+ *  2. SCREAM: the custom scream sound (several copies stacked = loud); arms go up and are slammed down, only the head
+ *     tilts up. The zombies around are called.
+ *  3. RECOVERY (2 s): arms and head ease back, then it walks / runs on.
+ * The whole time the zombie is really locked: no walking input, no sliding, no push, no turning (zombies and Undread).
  * Highest priority (0) so nothing interrupts it.
  */
 public class ScreamGoal extends Goal {
@@ -24,6 +23,7 @@ public class ScreamGoal extends Goal {
     private final PerceptionGoal perception;
 
     private float lockYaw;
+    private double lockX, lockZ;
     private double jyaw;
     private double jh = 8.0;
 
@@ -41,6 +41,10 @@ public class ScreamGoal extends Goal {
     public void start() {
         mob.getNavigation().stop();
         lockYaw = mob.yBodyRot;
+        lockX = mob.getX();
+        lockZ = mob.getZ();
+        com.example.zombieai.net.ZombieNet.sendToTracking(mob, new com.example.zombieai.net.HitReactPacket(mob.getId(),
+                com.example.zombieai.net.HitReactPacket.KIND_SCREAM, PerceptionGoal.SCREAM_PRE, perception.screamTotal(), PerceptionGoal.SCREAM_POST));
         jyaw = 0.0;
         jh = 9.0;
     }
@@ -53,26 +57,27 @@ public class ScreamGoal extends Goal {
         RandomSource r = mob.getRandom();
         mob.getNavigation().stop();
 
-        // Shiver (vanilla freezing shake; the value is above anything powder snow gives, which marks the scream
-        // pose for the client's lean). Body locked: only the head may turn.
-        mob.setTicksFrozen(200);
+        // Real movement + rotation lock (zombies and Undread alike): no walking input, no sliding, no being pushed
+        // away, no turning. The scream pose itself is drawn by the client from the packet sent in start().
+        mob.getMoveControl().setWantedPosition(mob.getX(), mob.getY(), mob.getZ(), 0.0D);
+        mob.xxa = 0.0F;
+        mob.zza = 0.0F;
+        mob.setSpeed(0.0F);
+        net.minecraft.world.phys.Vec3 dm = mob.getDeltaMovement();
+        mob.setDeltaMovement(0.0, dm.y, 0.0);
+        if (mob.distanceToSqr(lockX, mob.getY(), lockZ) > 0.0025) mob.setPos(lockX, mob.getY(), lockZ);
         mob.setYRot(lockYaw);
         mob.yRotO = lockYaw;
         mob.yBodyRot = lockYaw;
         mob.yBodyRotO = lockYaw;
+        mob.setYHeadRot(lockYaw);
+        mob.yHeadRotO = lockYaw;
 
-        boolean screaming = e >= screamStart && e < screamEnd;
-        if (screaming && e % 2 == 0) {
-            jyaw = Math.toRadians((r.nextDouble() - 0.5) * 70.0);   // stays inside the head's range: body never follows
-            jh = 5.0 + r.nextDouble() * 6.0;
-        } else if (!screaming) {
-            jyaw = 0.0;
-            jh = 9.0;
-        }
-        double a = Math.toRadians(lockYaw) + jyaw;
+        // the head looks straight ahead (and up): it never turns sideways, the client animates the head tilt
+        double a = Math.toRadians(lockYaw);
         double tx = mob.getX() - Math.sin(a) * 2.0;
         double tz = mob.getZ() + Math.cos(a) * 2.0;
-        mob.getLookControl().setLookAt(tx, mob.getEyeY() + jh, tz, 70.0F, 70.0F);
+        mob.getLookControl().setLookAt(tx, mob.getEyeY() + 4.0, tz, 70.0F, 70.0F);
 
         if (e == screamStart) {
             float vol = ZombieAIConfig.SCREAM_VOLUME.get().floatValue();
@@ -99,6 +104,6 @@ public class ScreamGoal extends Goal {
 
     @Override
     public void stop() {
-        mob.setTicksFrozen(0);   // shivering ends, the lean ends
+        mob.setTicksFrozen(0);
     }
 }

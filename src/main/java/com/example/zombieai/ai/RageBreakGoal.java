@@ -80,7 +80,7 @@ public class RageBreakGoal extends Goal {
     public void tick() {
         if (!mob.isAlive() || mob.level().isClientSide()) return;
         ticks++;
-        if (perception.isScreaming()) return;
+        if (perception.isScreaming() || HeadStagger.active(mob)) return;
         Level level = mob.level();
 
         Vec3 goal = goalPoint();

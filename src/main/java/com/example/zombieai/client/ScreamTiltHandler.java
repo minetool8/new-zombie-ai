@@ -53,6 +53,7 @@ public class ScreamTiltHandler {
         LivingEntity e = event.getEntity();
         tiltPushed = false;
         if (RiseRender.inPass) return;
+        if (RiseClient.time(e, event.getPartialTick()) != null || ReactClient.pose(e, event.getPartialTick()) != null) return;   // part-by-part poses are playing
         legsHidden = false;
         squeezePushed = false;
         if (event.isCanceled() || !ZombieScale.applies(e)) return;
@@ -78,9 +79,7 @@ public class ScreamTiltHandler {
             roll += r.rollRight * env;
             twist += r.twistBack * env;
         }
-        if (screamActive(e)) {
-            pitch += ZombieAIConfig.SCREAM_TILT_DEGREES.get().floatValue();
-        }
+        // The scream no longer leans the torso back (the head and arms are animated by ReactClient).
         if (Math.abs(pitch) < 0.05F && Math.abs(roll) < 0.05F && Math.abs(twist) < 0.05F) return;
 
         double hips = 0.75;   // hip height in model units (the mod's size scaling is already on the stack)

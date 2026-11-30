@@ -32,7 +32,7 @@ public class SearchAreaGoal extends Goal {
     @Override
     public boolean canUse() {
         return perception.isSearching() && mob.getTarget() == null && !perception.hasInvestigation()
-                && !perception.isScreaming();
+                && !perception.isScreaming() && !HeadStagger.active(mob);
     }
 
     @Override public boolean canContinueToUse() { return canUse(); }

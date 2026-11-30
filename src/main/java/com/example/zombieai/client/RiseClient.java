@@ -14,7 +14,7 @@ import java.util.Map;
  * Get-up animations, part by part. Side view of the body in the "L frame" (origin = where the zombie stands, y up,
  * z BACK, the zombie looks to -z). A part's angle a is how far its top leans backwards (0 upright, 90 lying on its back,
  * -90 lying on its stomach). Everything is attached: hips -> torso (neck) -> head / shoulders -> arms; legs hang on the hips.
- * Variants: 0 normal, 1 stomach, 2 broken legs on the back, 3 broken legs on the stomach (see RiseMath).
+ * Variants: 0 normal, 1 stomach, 2 broken legs on the back, 3 broken legs on the stomach, 4 headshot fall + short get-up (see RiseMath).
  */
 public final class RiseClient {
     private RiseClient() {}
@@ -29,7 +29,7 @@ public final class RiseClient {
         if (mc.level == null) return;
         Rise r = new Rise();
         r.start = mc.level.getGameTime();
-        r.variant = Mth.clamp(p.variant, 0, 3);
+        r.variant = Mth.clamp(p.variant, 0, 4);
         r.total = RiseMath.total(r.variant);
         var e = mc.level.getEntity(p.entityId);
         if (e != null) { r.x = e.getX(); r.z = e.getZ(); }
@@ -47,6 +47,7 @@ public final class RiseClient {
     public static Time time(LivingEntity e, float partial) {
         Rise r = MAP.get(e.getId());
         if (r == null) return null;
+        if (r.variant == RiseMath.HEADSHOT_FALL && e.isDeadOrDying()) { MAP.remove(e.getId()); return null; }
         float t = (e.level().getGameTime() - r.start) + partial;
         if (t >= r.total) {
             boolean hold = RiseMath.broken(r.variant) && e.getPose() != Pose.SWIMMING && t < r.total + 100;
@@ -69,13 +70,13 @@ public final class RiseClient {
     }
 
     // ------------------------------------------------------------------------------------------ helpers
-    private static float sm(float u) { return RiseMath.sm(u); }
-    private static float c01(float u) { return Mth.clamp(u, 0.0F, 1.0F); }
-    private static float rad(float d) { return d * Mth.DEG_TO_RAD; }
-    private static float acosDeg(float v) { return (float) Math.toDegrees(Math.acos(Mth.clamp(v, -1.0F, 1.0F))); }
+    static float sm(float u) { return RiseMath.sm(u); }
+    static float c01(float u) { return Mth.clamp(u, 0.0F, 1.0F); }
+    static float rad(float d) { return d * Mth.DEG_TO_RAD; }
+    static float acosDeg(float v) { return (float) Math.toDegrees(Math.acos(Mth.clamp(v, -1.0F, 1.0F))); }
 
     /** Key frames time,value,time,value,... eased between (so the movement never snaps). */
-    private static float k(float t, float... kv) {
+    static float k(float t, float... kv) {
         if (t <= kv[0]) return kv[1];
         for (int i = 0; i + 3 < kv.length; i += 2) {
             if (t < kv[i + 2]) return Mth.lerp(sm((t - kv[i]) / (kv[i + 2] - kv[i])), kv[i + 1], kv[i + 3]);
@@ -89,9 +90,9 @@ public final class RiseClient {
     }
 
     /** Hip height for legs at angle a with the feet on the ground. */
-    private static float hipFromLeg(float a) { return LEG * Mth.cos(rad(a)) + 0.125F * Mth.sin(rad(Math.abs(a))); }
+    static float hipFromLeg(float a) { return LEG * Mth.cos(rad(a)) + 0.125F * Mth.sin(rad(Math.abs(a))); }
 
-    private static void chain(Out o) {
+    static void chain(Out o) {
         float tr = rad(o.torso);
         o.neckY = o.hipY + TORSO * Mth.cos(tr);
         o.neckZ = o.hipZ + TORSO * Mth.sin(tr);
@@ -101,7 +102,7 @@ public final class RiseClient {
         }
     }
 
-    private static float headClamp(float a, float neckY) {
+    static float headClamp(float a, float neckY) {
         float cmax = acosDeg((0.26F - neckY) / 0.25F);
         return a >= 0.0F ? Math.min(a, cmax) : -Math.min(-a, cmax);
     }
@@ -117,6 +118,7 @@ public final class RiseClient {
             case 1: o = stomach(t); break;
             case 2: o = brokenBack(t); break;
             case 3: o = brokenStomach(t); break;
+            case 4: o = fallRecover(t); break;
             default: o = normal(t); break;
         }
         life(o, variant, t);
@@ -291,6 +293,55 @@ public final class RiseClient {
         o.head = Mth.lerp(uh, hh, -35.0F + 6.0F * Mth.sin(0.3F * (t - 190.0F)) * uh);
         o.headRoll = 7.0F * Mth.sin(0.2F * t) * (1.0F - uh);
         o.headYaw = 10.0F * Mth.sin(0.16F * t) * (1.0F - uh) + 16.0F * Mth.sin(0.35F * (t - 190.0F)) * uh;
+        return o;
+    }
+
+    // ------------------------------------------------------------------------------------------ variation 5: headshot fall, then a short get-up
+    private static final float FALL = 22.0F, RECOVER_SPEED = 1.25F;
+
+    private static Out mix(Out a, Out b, float w) {
+        Out o = new Out();
+        o.hipY = Mth.lerp(w, a.hipY, b.hipY); o.hipZ = Mth.lerp(w, a.hipZ, b.hipZ);
+        o.torso = Mth.lerp(w, a.torso, b.torso); o.head = Mth.lerp(w, a.head, b.head);
+        o.headYaw = Mth.lerp(w, a.headYaw, b.headYaw); o.headRoll = Mth.lerp(w, a.headRoll, b.headRoll);
+        o.neckY = Mth.lerp(w, a.neckY, b.neckY); o.neckZ = Mth.lerp(w, a.neckZ, b.neckZ);
+        for (int i = 0; i < 2; i++) {
+            o.leg[i] = Mth.lerp(w, a.leg[i], b.leg[i]); o.arm[i] = Mth.lerp(w, a.arm[i], b.arm[i]);
+            o.armSplay[i] = Mth.lerp(w, a.armSplay[i], b.armSplay[i]); o.legSplay[i] = Mth.lerp(w, a.legSplay[i], b.legSplay[i]);
+            o.armRoll[i] = Mth.lerp(w, a.armRoll[i], b.armRoll[i]);
+            o.shoulderY[i] = Mth.lerp(w, a.shoulderY[i], b.shoulderY[i]); o.shoulderZ[i] = Mth.lerp(w, a.shoulderZ[i], b.shoulderZ[i]);
+        }
+        return o;
+    }
+
+    /** Knocked off balance: falls onto its back, then gets up with the normal get-up played a little faster (the head lags: it is the normal get-up's). */
+    private static Out fallRecover(float t) {
+        float u = 6.0F + (t - FALL) * RECOVER_SPEED;
+        if (t >= FALL + 4.0F) return normal(u);
+        Out f = falling(t);
+        if (t < FALL - 4.0F) return f;
+        return mix(f, normal(u), sm((t - (FALL - 4.0F)) / 8.0F));
+    }
+
+    private static Out falling(float t) {
+        Out o = new Out();
+        float u = c01(t / 16.0F);
+        float th = 90.0F * u * u - 4.0F * Mth.sin(Mth.PI * c01((t - 16.0F) / 8.0F));   // gathers speed, small bounce on the ground
+        float c = Mth.cos(rad(th)), s = Mth.sin(rad(th));
+        o.hipY = LEG * c + 0.125F * s;
+        o.hipZ = LEG * s - LEG * (Mth.clamp(th, 0.0F, 90.0F) / 90.0F);
+        for (int i = 0; i < 2; i++) o.leg[i] = th + 3.0F * Mth.sin(0.6F * t + i * 1.4F) * sm((t - 4.0F) / 6.0F);
+        float lag = c01((t - 2.0F) / 16.0F);
+        o.torso = 90.0F * lag * lag;
+        chain(o);
+        for (int i = 0; i < 2; i++) {
+            float out = i == 0 ? 1.0F : -1.0F;
+            o.arm[i] = Mth.lerp(sm((t - 6.0F) / 16.0F), 80.0F + 60.0F * sm(t / 6.0F), 90.0F);   // thrown up, then falls along the body
+            o.armSplay[i] = -out * 10.0F * sm(t / 6.0F) * (1.0F - sm((t - 10.0F) / 10.0F));
+        }
+        float hl = c01((t - 4.0F) / 16.0F);
+        o.head = headClamp(90.0F * hl * hl, o.neckY);
+        o.headRoll = 8.0F * Mth.sin(0.3F * t) * sm((t - 14.0F) / 8.0F);
         return o;
     }
 }

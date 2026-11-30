@@ -10,6 +10,8 @@ import java.util.function.Supplier;
 /** Server -> client: a zombie was hit somewhere; the client plays the matching body animation. */
 public class HitReactPacket {
     public static final int KIND_RECOIL = 0;     // upper body knocked around (head / shoulder / torso hit)
+    public static final int KIND_SCREAM = 1;     // pitchBack = ticks before the scream, rollRight = total ticks, twistBack = ticks after it
+    public static final int KIND_STAGGER = 2;    // pitchBack = hit direction toward the zombie's right, rollRight = along its facing
 
     public final int entityId;
     public final int kind;

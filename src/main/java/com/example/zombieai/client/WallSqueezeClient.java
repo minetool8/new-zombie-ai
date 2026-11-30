@@ -134,7 +134,7 @@ public final class WallSqueezeClient {
     /** Only a zombie that stands / walks on the ground, alive, not screaming and not riding is squeezed. */
     private static boolean eligible(LivingEntity e) {
         return e.isAlive() && e.deathTime == 0 && e.onGround() && !e.isInWater() && !e.isPassenger()
-                && !e.isInvisible() && e.getTicksFrozen() < 190;   // >= 190: the scream pose
+                && !e.isInvisible() && e.getTicksFrozen() < 190 && !ReactClient.active(e);   // scream / stagger pose playing
     }
 
     private static void measure(LivingEntity e, State st, Level level, float s) {

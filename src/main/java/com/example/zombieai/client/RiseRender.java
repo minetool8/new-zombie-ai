@@ -1,6 +1,7 @@
 package com.example.zombieai.client;
 
 import com.example.zombieai.ZombieAIMod;
+import com.example.zombieai.ai.RiseMath;
 import com.example.zombieai.ai.ZombieScale;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -45,6 +46,7 @@ public final class RiseRender {
     private static int partFails;
     private static boolean active, called;
     private static float curG = 1.0F;
+    private static float curW = 1.0F;   // 1 = the pose replaces the live one, less = blended with it
     private static final float[][] TARGET = new float[7][7];   // joint x, y, z, angle, splay, roll, own yaw (L frame)
     private static java.lang.reflect.Field[] partFields;
     private static final ModelPart[] ORIG = new ModelPart[7];
@@ -78,10 +80,13 @@ public final class RiseRender {
             float b = (float) Math.asin(sb), a, c;
             if (Math.abs(sb) < 0.9999F) { a = (float) Math.atan2(m.m12(), m.m22()); c = (float) Math.atan2(m.m01(), m.m00()); }
             else { a = (float) Math.atan2(-m.m21(), m.m11()); c = 0.0F; }
-            o.x = -16.0F * q[0];
-            o.y = 24.016F - 16.0F * q[1];
-            o.z = 16.0F * q[2];
-            o.xRot = a; o.yRot = b; o.zRot = c;
+            float w = curW;
+            o.x = saved[0] + (-16.0F * q[0] - saved[0]) * w;
+            o.y = saved[1] + (24.016F - 16.0F * q[1] - saved[1]) * w;
+            o.z = saved[2] + (16.0F * q[2] - saved[2]) * w;
+            o.xRot = saved[3] + (a - saved[3]) * w;
+            o.yRot = saved[4] + (b - saved[4]) * w;
+            o.zRot = saved[5] + (c - saved[5]) * w;
         }
 
         private void unpose() {
@@ -146,11 +151,21 @@ public final class RiseRender {
         if (!ZombieScale.applies(e)) return;
         float pt = ev.getPartialTick();
         RiseClient.Time tm = RiseClient.time(e, pt);
-        if (tm == null) return;
-        RiseClient.Out o = RiseClient.pose(tm.variant, tm.t);
+        RiseClient.Out o;
+        float dz = 0.0F;
+        curW = 1.0F;
+        if (tm != null) {
+            o = RiseClient.pose(tm.variant, tm.t);
+            // the crawling get-ups really move forward; the headshot fall is drawn where the zombie is (it was pushed back by the hit)
+            dz = tm.variant == RiseMath.HEADSHOT_FALL ? 0.0F : tm.moved;
+        } else {
+            ReactClient.Result rr = ReactClient.pose(e, pt);   // scream / headshot stagger: standing poses, blended with the live pose
+            if (rr == null) return;
+            o = rr.out;
+            curW = rr.weight;
+        }
 
         if (partMode && ev.getRenderer().getModel() instanceof HumanoidModel<?> hm) {
-            float dz = tm.moved;
             curG = e instanceof Husk ? 1.0625F : 1.0F;
             joint(0, 0.119F, o.hipY, o.hipZ + dz, o.leg[0], o.legSplay[0], 0, 0);
             joint(1, -0.119F, o.hipY, o.hipZ + dz, o.leg[1], o.legSplay[1], 0, 0);
@@ -166,6 +181,8 @@ public final class RiseRender {
             }
             partMode = false;
         }
+
+        if (tm == null) return;   // the scream / stagger never use the whole-body fallback
 
         // Fallback (the model does not draw through its part fields): the whole body pivots about the feet.
         float a = Mth.clamp(o.torso, -95.0F, 95.0F);

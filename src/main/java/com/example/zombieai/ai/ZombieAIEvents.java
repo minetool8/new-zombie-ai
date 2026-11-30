@@ -152,6 +152,7 @@ public final class ZombieAIEvents {
         PerceptionGoal perception = new PerceptionGoal(mob);
         mob.targetSelector.addGoal(1, perception);
         mob.goalSelector.addGoal(0, new ScreamGoal(mob, perception));
+        mob.goalSelector.addGoal(0, new StaggerGoal(mob));   // headshot stagger / fall: holds the zombie
         if (ZombieScale.canSwim(mob)) {
             mob.goalSelector.addGoal(0, new SwimGoal(mob));               // ~60% of the zombies swim
         }
@@ -271,6 +272,7 @@ public final class ZombieAIEvents {
         HitReaction.Hit hit = HitReaction.locate(mob, event.getSource());
         HitReaction.react(mob, hit, original);          // the knock animation plays for body hits too
         HeadHealth.filter(event, mob, hit);             // body hits do no damage
+        HeadStagger.note(mob, hit);                     // a head hit that is survived (LivingDamageEvent) staggers / drops it
         if (ZombieAIConfig.HIT_DEBUG.get() && event.getSource().getEntity() instanceof ServerPlayer sp) {
             net.minecraft.world.damagesource.DamageSource ds = event.getSource();
             sp.sendSystemMessage(net.minecraft.network.chat.Component.literal("[zombieai] type=" + ds.getMsgId()

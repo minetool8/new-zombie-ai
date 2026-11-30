@@ -64,6 +64,9 @@ public final class ZombieAIConfig {
     public static final ForgeConfigSpec.DoubleValue NOTICE_RADIUS;
     public static final ForgeConfigSpec.BooleanValue HIT_REACT_ENABLED;
     public static final ForgeConfigSpec.DoubleValue HIT_REACT_STRENGTH;
+    public static final ForgeConfigSpec.BooleanValue HEAD_STAGGER_ENABLED;
+    public static final ForgeConfigSpec.DoubleValue HEAD_FALL_CHANCE;
+    public static final ForgeConfigSpec.DoubleValue HEAD_KNOCKBACK_BLOCKS;
     public static final ForgeConfigSpec.BooleanValue HEAD_HEALTH_ENABLED;
     public static final ForgeConfigSpec.BooleanValue HIT_DEBUG;
     public static final ForgeConfigSpec.DoubleValue BODY_HEAL_MAX_FRACTION;
@@ -285,6 +288,12 @@ public final class ZombieAIConfig {
                 .define("hitReactEnabled", true);
         HIT_REACT_STRENGTH = b.comment("How far the upper body is knocked by a hit (1 = normal).")
                 .defineInRange("hitReactStrength", 1.0, 0.0, 3.0);
+        HEAD_STAGGER_ENABLED = b.comment("A head hit that does not kill a standing zombie makes it stagger (head snaps back, arms flail) before it carries on.")
+                .define("headStaggerEnabled", true);
+        HEAD_FALL_CHANCE = b.comment("Chance (0-1) that a survived headshot knocks the zombie off its feet: it falls on its back and gets up again.")
+                .defineInRange("headFallChance", 0.2, 0.0, 1.0);
+        HEAD_KNOCKBACK_BLOCKS = b.comment("How far a survived headshot pushes the zombie back (blocks, about).")
+                .defineInRange("headKnockbackBlocks", 0.5, 0.0, 3.0);
         BOTTLES_ENABLED = b.comment("Glass bottle blocks (ConquestReforged) can be broken and picked up even in adventure mode, and bottle items are thrown like snowballs.")
                 .define("bottlesEnabled", true);
         BOTTLE_BLOCKS = b.comment("Registry ids of the bottle blocks / items that work this way.")

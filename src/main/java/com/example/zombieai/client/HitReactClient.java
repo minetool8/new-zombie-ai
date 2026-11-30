@@ -25,6 +25,7 @@ public final class HitReactClient {
     public static void accept(HitReactPacket p) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
+        if (p.kind != HitReactPacket.KIND_RECOIL) { ReactClient.accept(p); return; }
         Entity e = mc.level.getEntity(p.entityId);
         Reaction r = new Reaction();
         r.kind = p.kind;

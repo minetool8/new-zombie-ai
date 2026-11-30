@@ -51,7 +51,7 @@ public class StackClimbGoal extends Goal {
         if (!mob.isAlive() || mob.level().isClientSide() || !ZombieAIConfig.STACKING_ENABLED.get()) return;
         ticks++;
         if (cooldown > 0) cooldown--;
-        if (perception.isScreaming() || mob.isInWaterOrBubble()) {
+        if (perception.isScreaming() || HeadStagger.active(mob) || mob.isInWaterOrBubble()) {
             support = null;
             return;
         }
