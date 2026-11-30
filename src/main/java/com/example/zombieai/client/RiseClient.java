@@ -63,6 +63,7 @@ public final class RiseClient {
     /** Pose, meters / degrees, L frame. Index 0 = right side, 1 = left side. */
     public static final class Out {
         public float hipY, hipZ, torso, head, headYaw, headRoll, neckY, neckZ;
+        public final float[] armRoll = new float[2];
         public final float[] leg = new float[2], arm = new float[2], armSplay = new float[2], legSplay = new float[2];
         public final float[] shoulderY = new float[2], shoulderZ = new float[2];
     }
@@ -111,12 +112,38 @@ public final class RiseClient {
     }
 
     public static Out pose(int variant, float t) {
+        Out o;
         switch (variant) {
-            case 1: return stomach(t);
-            case 2: return brokenBack(t);
-            case 3: return brokenStomach(t);
-            default: return normal(t);
+            case 1: o = stomach(t); break;
+            case 2: o = brokenBack(t); break;
+            case 3: o = brokenStomach(t); break;
+            default: o = normal(t); break;
         }
+        life(o, variant, t);
+        return o;
+    }
+
+    /** A short shaky burst (decaying wobble) that repeats every 'period' ticks. */
+    private static float pulse(float t, float period, float len, float off) {
+        float u = ((t + off) % period) / len;
+        return u >= 1.0F ? 0.0F : (1.0F - u) * (1.0F - u) * Mth.sin(u * Mth.PI * 4.0F);
+    }
+
+    /**
+     * Secondary motion on top of the key frames so the body never looks rigid: loose arms sway, limbs and head twitch, the head
+     * lolls. Only joints that cannot detach are touched (rotations about shoulders, hips and neck), never the spine.
+     */
+    private static void life(Out o, int v, float t) {
+        float total = RiseMath.total(v);
+        float a = sm(t / 16.0F) * (RiseMath.broken(v) ? 1.0F : 1.0F - sm((t - (total - 24.0F)) / 24.0F));
+        for (int i = 0; i < 2; i++) {
+            float sg = i == 0 ? 1.0F : -1.0F;
+            o.armRoll[i] = sg * (4.0F * Mth.sin(0.21F * t + i * 2.4F) + 11.0F * pulse(t, 47.0F + 13.0F * i, 10.0F, 21.0F * i)) * a;
+            o.armSplay[i] += sg * (5.0F * Mth.sin(0.17F * t + i * 1.3F) + 7.0F * pulse(t, 53.0F + 9.0F * i, 9.0F, 11.0F * i)) * a;
+            o.legSplay[i] += sg * (2.5F * Mth.sin(0.15F * t + 1.9F * i) + 5.0F * pulse(t, 71.0F + 7.0F * i, 10.0F, 17.0F * i)) * a;
+        }
+        o.headYaw += (10.0F * pulse(t, 61.0F, 10.0F, 7.0F) + 3.0F * Mth.sin(0.13F * t)) * a;
+        o.headRoll += (5.0F * pulse(t, 53.0F, 8.0F, 19.0F) + 4.0F * Mth.sin(0.19F * t + 0.8F)) * a;
     }
 
     // ------------------------------------------------------------------------------------------ variation 1 (unchanged)

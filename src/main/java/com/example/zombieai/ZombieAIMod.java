@@ -19,6 +19,6 @@ public class ZombieAIMod {
         ModSounds.SOUNDS.register(FMLJavaModLoadingContext.get().getModEventBus());
         ModEntities.ENTITIES.register(FMLJavaModLoadingContext.get().getModEventBus());
         com.example.zombieai.net.ZombieNet.init();
-        LOGGER.info("[zombieai] build undread-20 loaded");
+        LOGGER.info("[zombieai] build undread-21 loaded");
     }
 }

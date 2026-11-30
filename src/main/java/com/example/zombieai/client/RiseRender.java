@@ -39,22 +39,135 @@ public final class RiseRender {
     public static boolean inPass;
     private static boolean multipassBroken;
 
+    // ------------------------------------------------------------------------------------------ part-by-part pose through the pack's own model
     private static boolean pushed;
+    private static boolean partMode = true;      // false after the model turned out not to draw through its part fields
+    private static int partFails;
+    private static boolean active, called;
+    private static float curG = 1.0F;
+    private static final float[][] TARGET = new float[7][7];   // joint x, y, z, angle, splay, roll, own yaw (L frame)
+    private static java.lang.reflect.Field[] partFields;
+    private static final ModelPart[] ORIG = new ModelPart[7];
 
     /**
-     * The zombie's OWN renderer draws it, once, exactly as always (resource pack model and skin, Entity Model Features,
-     * PixelGore's body): only the pose stack is moved around it. The body pivots about the feet from lying (+-90 deg) to
-     * standing along the animation's torso angle, is kept on the ground and centred while it lies, and shakes.
+     * Stands in for one part of the model while a zombie gets up. The pose (position + angles) is written straight into the
+     * real part for the moment it is drawn, so whatever the pack animated (Fresh Animations offsets, idle angles) cannot leave
+     * the part detached from the body. The real part still draws itself (model, children, textures of the pack / EMF / ETF).
+     * Mods that read the part's pose themselves (PixelGore's voxel body) call translateAndRotate and get the same pose.
      */
+    private static final class PartProxy extends ModelPart {
+        private final ModelPart orig;
+        private final int idx;
+        private final float[] saved = new float[6];
+
+        PartProxy(ModelPart orig, int idx) {
+            super(java.util.List.of(), java.util.Map.of());
+            this.orig = orig;
+            this.idx = idx;
+        }
+
+        private void pose() {
+            ModelPart o = orig;
+            saved[0] = o.x; saved[1] = o.y; saved[2] = o.z; saved[3] = o.xRot; saved[4] = o.yRot; saved[5] = o.zRot;
+            float[] q = TARGET[idx];
+            // rotation in the entity frame -> the model frame (x and y flipped), then to the part's z-y-x angles
+            Matrix4f r = new Matrix4f().rotateY(rad(q[4])).rotateZ(rad(q[5])).rotateX(rad(q[3])).rotateY(rad(q[6]));
+            Matrix4f f = new Matrix4f().scale(-1.0F, -1.0F, 1.0F);
+            Matrix4f m = f.mul(r, new Matrix4f()).mul(f);
+            float sb = Mth.clamp(-m.m02(), -1.0F, 1.0F);
+            float b = (float) Math.asin(sb), a, c;
+            if (Math.abs(sb) < 0.9999F) { a = (float) Math.atan2(m.m12(), m.m22()); c = (float) Math.atan2(m.m01(), m.m00()); }
+            else { a = (float) Math.atan2(-m.m21(), m.m11()); c = 0.0F; }
+            o.x = -16.0F * q[0];
+            o.y = 24.016F - 16.0F * q[1];
+            o.z = 16.0F * q[2];
+            o.xRot = a; o.yRot = b; o.zRot = c;
+        }
+
+        private void unpose() {
+            orig.x = saved[0]; orig.y = saved[1]; orig.z = saved[2];
+            orig.xRot = saved[3]; orig.yRot = saved[4]; orig.zRot = saved[5];
+        }
+
+        @Override
+        public void translateAndRotate(PoseStack ps) {
+            if (!active) { orig.translateAndRotate(ps); return; }
+            pose();
+            try { orig.translateAndRotate(ps); } finally { unpose(); }
+        }
+
+        @Override
+        public void render(PoseStack ps, VertexConsumer vc, int light, int overlay, float r, float g, float b, float a) {
+            if (!active) { orig.render(ps, vc, light, overlay, r, g, b, a); return; }
+            called = true;
+            pose();
+            try { orig.render(ps, vc, light, overlay, r, g, b, a); } finally { unpose(); }
+        }
+    }
+
+    private static boolean swapParts(HumanoidModel<?> m, boolean install) {
+        try {
+            if (partFields == null) {
+                ModelPart[] mp = {m.rightLeg, m.leftLeg, m.body, m.rightArm, m.leftArm, m.head, m.hat};
+                java.lang.reflect.Field[] fs = new java.lang.reflect.Field[7];
+                for (java.lang.reflect.Field f : HumanoidModel.class.getDeclaredFields()) {
+                    if (f.getType() != ModelPart.class || java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                    f.setAccessible(true);
+                    Object v = f.get(m);
+                    for (int i = 0; i < 7; i++) if (v == mp[i]) fs[i] = f;
+                }
+                for (java.lang.reflect.Field f : fs) if (f == null) return false;
+                partFields = fs;
+            }
+            if (install) {
+                ORIG[0] = m.rightLeg; ORIG[1] = m.leftLeg; ORIG[2] = m.body; ORIG[3] = m.rightArm;
+                ORIG[4] = m.leftArm; ORIG[5] = m.head; ORIG[6] = m.hat;
+                for (int i = 0; i < 7; i++) partFields[i].set(m, new PartProxy(ORIG[i], i));
+            } else {
+                for (int i = 0; i < 7; i++) if (ORIG[i] != null) partFields[i].set(m, ORIG[i]);
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException ex) {
+            ZombieAIMod.LOGGER.warn("Could not swap the model parts for the get-up: {}", ex.toString());
+            return false;
+        }
+    }
+
+    private static void joint(int i, float x, float y, float z, float a, float splay, float roll, float yaw) {
+        float[] t = TARGET[i];
+        t[0] = x; t[1] = y; t[2] = z; t[3] = a; t[4] = splay; t[5] = roll; t[6] = yaw;
+    }
+
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void pre(RenderLivingEvent.Pre<?, ?> ev) {
         pushed = false;
+        active = false;
         LivingEntity e = ev.getEntity();
         if (!ZombieScale.applies(e)) return;
         float pt = ev.getPartialTick();
         RiseClient.Time tm = RiseClient.time(e, pt);
         if (tm == null) return;
         RiseClient.Out o = RiseClient.pose(tm.variant, tm.t);
+
+        if (partMode && ev.getRenderer().getModel() instanceof HumanoidModel<?> hm) {
+            float dz = tm.moved;
+            curG = e instanceof Husk ? 1.0625F : 1.0F;
+            joint(0, 0.119F, o.hipY, o.hipZ + dz, o.leg[0], o.legSplay[0], 0, 0);
+            joint(1, -0.119F, o.hipY, o.hipZ + dz, o.leg[1], o.legSplay[1], 0, 0);
+            joint(2, 0.0F, o.neckY, o.neckZ + dz, o.torso, 0, 0, 0);
+            joint(3, 0.3125F, o.shoulderY[0], o.shoulderZ[0] + dz, o.arm[0], o.armSplay[0], o.armRoll[0], 0);
+            joint(4, -0.3125F, o.shoulderY[1], o.shoulderZ[1] + dz, o.arm[1], o.armSplay[1], o.armRoll[1], 0);
+            joint(5, 0.0F, o.neckY, o.neckZ + dz, o.head, 0, o.headRoll, o.headYaw);
+            joint(6, 0.0F, o.neckY, o.neckZ + dz, o.head, 0, o.headRoll, o.headYaw);
+            if (swapParts(hm, true)) {
+                active = true;
+                called = false;
+                return;
+            }
+            partMode = false;
+        }
+
+        // Fallback (the model does not draw through its part fields): the whole body pivots about the feet.
         float a = Mth.clamp(o.torso, -95.0F, 95.0F);
         float sin = Mth.sin(rad(a));
         float lying = Math.abs(sin);
@@ -64,15 +177,25 @@ public final class RiseRender {
         PoseStack ps = ev.getPoseStack();
         ps.pushPose();
         pushed = true;
-        ps.mulPose(Axis.YP.rotationDegrees(yawNow));                       // the renderer's own frame: z = back
-        ps.translate(0.0F, 0.13F * lying, -0.9F * sin);                    // lifted off the ground, centred where it fell
-        ps.mulPose(Axis.XP.rotationDegrees(a));                            // about the feet
+        ps.mulPose(Axis.YP.rotationDegrees(yawNow));
+        ps.translate(0.0F, 0.13F * lying, -0.9F * sin);
+        ps.mulPose(Axis.XP.rotationDegrees(a));
         ps.mulPose(Axis.ZP.rotationDegrees(2.5F * lying * spasm * Mth.sin(t * 1.7F) + 1.5F * lying * Mth.sin(t * 0.43F)));
         ps.mulPose(Axis.YP.rotationDegrees(-yawNow));
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void post(RenderLivingEvent.Post<?, ?> ev) {
+        if (active) {
+            active = false;
+            if (ev.getRenderer().getModel() instanceof HumanoidModel<?> hm) swapParts(hm, false);
+            if (!called && partMode && ++partFails >= 3) {
+                partMode = false;
+                ZombieAIMod.LOGGER.warn("[undread] this zombie model does not draw through its part fields: the get-up moves the whole body instead");
+            } else if (called && partFails > 0) {
+                partFails = 0;
+            }
+        }
         if (pushed) {
             pushed = false;
             ev.getPoseStack().popPose();
