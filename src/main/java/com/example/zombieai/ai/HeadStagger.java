@@ -30,6 +30,7 @@ public final class HeadStagger {
 
     public static final int STAGGER_TICKS = 46;
     private static final int KNOCK_TICKS = 14;   // after this the zombie stands still again
+    private static final int FALL_KNOCK_TICKS = 8;   // the fall: the push is over earlier, then the hitbox becomes the lying body
 
     private static final class State {
         long start, end;
@@ -110,7 +111,11 @@ public final class HeadStagger {
         State st = STATES.get(mob);
         if (st == null) return;
         long now = mob.level().getGameTime();
-        if (!mob.isAlive() || now >= st.end) { STATES.remove(mob); return; }
+        if (!mob.isAlive() || now >= st.end) {
+            STATES.remove(mob);
+            BodyBox.clear(mob);   // normal hitbox again
+            return;
+        }
         long age = now - st.start;
         mob.getNavigation().stop();
         mob.xxa = 0.0F;
@@ -127,8 +132,20 @@ public final class HeadStagger {
             st.pushed = true;
             mob.setDeltaMovement(st.kx, Math.max(dm.y, 0.0), st.kz);
             mob.hurtMarked = true;
-        } else if (age >= KNOCK_TICKS) {
+        } else if (age >= (st.fall ? FALL_KNOCK_TICKS : KNOCK_TICKS)) {
             mob.setDeltaMovement(0.0, dm.y, 0.0);
+        }
+        if (st.fall && age >= FALL_KNOCK_TICKS) {
+            // Lying on the ground: the hitbox is the animated body. The mob does not tick (no move() that would
+            // re-centre its position on the box); BodyBoxEvents keeps its hurt timers running.
+            boolean held = false;
+            try {
+                event.setCanceled(true);
+                held = true;
+            } catch (UnsupportedOperationException ex) {
+                // not cancelable here: the zombie keeps ticking, so the ordinary hitbox stays (move() would re-centre it)
+            }
+            if (held) BodyBox.apply(mob, RiseMath.HEADSHOT_FALL, (float) age, 0.0F);
         }
     }
 }

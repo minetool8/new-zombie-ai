@@ -26,10 +26,12 @@ public final class HitReaction {
     private HitReaction() {}
 
     /** Where a hit landed, relative to the zombie. */
-    public record Hit(double h, double dF, double dR, double lateral) {
-        /** True when the hit was on the head. */
+    public record Hit(double h, double dF, double dR, double lateral, int zone) {
+        public Hit(double h, double dF, double dR, double lateral) { this(h, dF, dR, lateral, -1); }
+
+        /** True when the hit was on the head: the animated head when the body is falling / getting up, else the top of the hitbox. */
         public boolean head(Mob mob) {
-            return h >= HeadHealth.headStart(mob);
+            return zone >= 0 ? zone == 1 : h >= HeadHealth.headStart(mob);
         }
     }
 
@@ -50,6 +52,8 @@ public final class HitReaction {
         if (!projectile && !melee) return null;   // thorns, magic clouds, TNT...: no place on the body
 
         AABB box = mob.getBoundingBox();
+        BodyBox.Body body = BodyBox.bodyOf(mob);   // non-null while it falls / gets up: the hitbox is the animated body
+        int zone = -1;
         Vec3 hit;
         Vec3 dir;
         if (projectile) {
@@ -73,6 +77,12 @@ public final class HitReaction {
                 found = big.clip(eye, eye.add(owner.getLookAngle().scale(96.0))).orElse(null);
             }
             hit = found != null ? found : mid;   // never the stale bullet position: that gave heights above the zombie
+            if (body != null) {
+                BodyBox.Contact c = body.trace(p.subtract(dir.scale(8.0)), p.add(dir.scale(96.0)));
+                if (eye != null && c.pos().distanceTo(mob.position()) > 6.0) c = body.trace(eye, eye.add(owner.getLookAngle().scale(96.0)));
+                hit = c.pos();
+                zone = c.zone();
+            }
         } else {
             LivingEntity attacker = (LivingEntity) owner;
             Vec3 eye = attacker.getEyePosition();
@@ -85,7 +95,13 @@ public final class HitReaction {
                 // The ray missed (area attack, sweep) or the attacker's eye is inside the box.
                 hit = box.contains(eye) ? eye : new Vec3(mob.getX(), mob.getY() + mob.getBbHeight() * 0.6, mob.getZ());
             }
+            if (body != null) {
+                BodyBox.Contact c = body.trace(eye, eye.add(look.scale(8.0)));
+                hit = c.pos();
+                zone = c.zone();
+            }
         }
+        if (body != null && zone < 0) zone = body.zone(hit);
 
         double h = (hit.y - mob.getY()) / Math.max(0.1, mob.getBbHeight());
         double fx = dir.x;
@@ -104,12 +120,13 @@ public final class HitReaction {
         double dF = fx * forwardX + fz * forwardZ;                    // < 0: the hit travels toward its back (shot from the front)
         double dR = fx * rightX + fz * rightZ;
         double lateral = (hit.x - mob.getX()) * rightX + (hit.z - mob.getZ()) * rightZ;   // > 0: right side was hit
-        return new Hit(h, dF, dR, lateral);
+        return new Hit(h, dF, dR, lateral, zone);
     }
 
     /** Plays the knock animation for a located hit (head / shoulders / torso). Legs: nothing. */
     public static void react(Mob mob, Hit hit, float amount) {
         if (!ZombieAIConfig.HIT_REACT_ENABLED.get() || hit == null || amount <= 0.0F || !ZombieScale.applies(mob)) return;
+        if (BodyBox.bodyOf(mob) != null) return;   // lying / getting up: the upper-body recoil does not apply
         PerceptionGoal g = PerceptionGoal.of(mob);
         if (g == null || g.isScreaming()) return;
         apply(mob, hit.h(), hit.dF(), hit.dR(), hit.lateral(), amount);

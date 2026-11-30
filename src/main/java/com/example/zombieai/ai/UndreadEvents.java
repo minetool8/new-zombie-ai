@@ -184,6 +184,19 @@ public final class UndreadEvents {
     private static final java.util.Map<Mob, RiseState> RISING = new java.util.IdentityHashMap<>();
     private static final String K_RISING = "zombieai_rising";
 
+    /** {variant, ticks into it, blocks moved} of a zombie that is getting up (also while a broken-leg pose is held), or null. */
+    public static float[] riseInfo(Mob m) {
+        RiseState st = RISING.get(m);
+        if (st == null || st.sent < 0) return null;
+        long ticks = m.level().getGameTime() - st.sent;
+        int total = RiseMath.total(st.variant);
+        if (ticks >= total) {
+            if (!(RiseMath.broken(st.variant) && ticks < total + 100 && m.getPose() != net.minecraft.world.entity.Pose.SWIMMING)) return null;
+            return new float[]{st.variant, total - 0.01F, st.moved};
+        }
+        return new float[]{st.variant, ticks, st.moved};
+    }
+
     private static boolean frozen(Mob m) {
         RiseState st = RISING.get(m);
         if (st == null) return false;
@@ -225,21 +238,27 @@ public final class UndreadEvents {
                 m.yHeadRotO = st.yaw;
                 float d = RiseMath.dist(st.variant, ticks);   // the crawling get-ups really move forward
                 if (d > st.moved) {
+                    BodyBox.resetBox(m);   // move() re-centres the position on the box: it must be the ordinary one for that
                     double rad = Math.toRadians(st.yaw);
                     m.move(net.minecraft.world.entity.MoverType.SELF,
                             new net.minecraft.world.phys.Vec3(-Math.sin(rad) * (d - st.moved), 0.0, Math.cos(rad) * (d - st.moved)));
                     st.moved = d;
                 }
+                BodyBox.apply(m, st.variant, ticks, st.moved);   // the hitbox is the body as it is drawn
                 return false;
             }
             // done. Broken legs: the zombie is held (not frozen) until the crawl of the other mod has started
-            if (RiseMath.broken(st.variant) && ticks < total + 100 && m.getPose() != net.minecraft.world.entity.Pose.SWIMMING) return false;
+            if (RiseMath.broken(st.variant) && ticks < total + 100 && m.getPose() != net.minecraft.world.entity.Pose.SWIMMING) {
+                BodyBox.apply(m, st.variant, total - 0.01F, st.moved);
+                return false;
+            }
             endRise(m);
             return true;
         });
     }
 
     private static void endRise(Mob m) {
+        BodyBox.clear(m);
         m.setNoAi(false);
         m.setInvulnerable(false);
         m.setInvisible(false);
@@ -405,7 +424,7 @@ public final class UndreadEvents {
             fd.putInt(BodyHeal.K_LOW, low);
         }
         mob.setNoAi(true);
-        mob.setInvulnerable(true);
+        // (no setInvulnerable: BodyBoxEvents lets only hits on the animated head through while it gets up)
         mob.setInvisible(true);   // until the clients are told to draw the get-up pose
         mob.getPersistentData().putBoolean(K_RISING, true);
         boolean added = level.addFreshEntity(mob);

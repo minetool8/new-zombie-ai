@@ -1,5 +1,6 @@
 package com.example.zombieai.client;
 
+import com.example.zombieai.ai.RisePose;
 import com.example.zombieai.ZombieAIMod;
 import com.example.zombieai.ai.RiseMath;
 import com.example.zombieai.ai.ZombieScale;
@@ -66,6 +67,20 @@ public final class RiseRender {
             super(java.util.List.of(), java.util.Map.of());
             this.orig = orig;
             this.idx = idx;
+            this.skipDraw = orig.skipDraw;   // PixelGore has already hidden the vanilla parts (skipDraw) when the stand-in is installed
+            this.visible = orig.visible;
+        }
+
+        /**
+         * Other mods switch ModelPart flags on the model's own parts (PixelGore: skipDraw = true to hide the vanilla body,
+         * lifted while it records what the other layers draw - Hematic's blood, skin weathering -, set back after the
+         * render). They reach the parts through getAllParts(); a stand-in with no children would take those flags
+         * itself and the real parts would never get them: the layers then draw nothing while a pose plays and the
+         * recorded blood / weathering colour is lost (white). The stand-in therefore passes the real subtree on.
+         */
+        @Override
+        public java.util.stream.Stream<ModelPart> getAllParts() {
+            return java.util.stream.Stream.concat(java.util.stream.Stream.of(this), orig.getAllParts());
         }
 
         private void pose() {
@@ -87,6 +102,9 @@ public final class RiseRender {
             o.xRot = saved[3] + (a - saved[3]) * w;
             o.yRot = saved[4] + (b - saved[4]) * w;
             o.zRot = saved[5] + (c - saved[5]) * w;
+            // the stand-in's own fields carry the pose too: layers that copy the parent's part poses (armor, Hematic's
+            // blood on armor) read them and so stay attached to the moving body
+            this.x = o.x; this.y = o.y; this.z = o.z; this.xRot = o.xRot; this.yRot = o.yRot; this.zRot = o.zRot;
         }
 
         private void unpose() {
@@ -151,11 +169,11 @@ public final class RiseRender {
         if (!ZombieScale.applies(e)) return;
         float pt = ev.getPartialTick();
         RiseClient.Time tm = RiseClient.time(e, pt);
-        RiseClient.Out o;
+        RisePose.Out o;
         float dz = 0.0F;
         curW = 1.0F;
         if (tm != null) {
-            o = RiseClient.pose(tm.variant, tm.t);
+            o = RisePose.pose(tm.variant, tm.t);
             // the crawling get-ups really move forward; the headshot fall is drawn where the zombie is (it was pushed back by the hit)
             dz = tm.variant == RiseMath.HEADSHOT_FALL ? 0.0F : tm.moved;
         } else {
@@ -227,7 +245,7 @@ public final class RiseRender {
     private static boolean multipass(RenderLivingEvent.Pre<?, ?> ev, LivingEntity e, RiseClient.Time tm, float pt) {
         LivingEntityRenderer r = ev.getRenderer();
         if (!(r.getModel() instanceof HumanoidModel m)) return false;
-        RiseClient.Out o = RiseClient.pose(tm.variant, tm.t);
+        RisePose.Out o = RisePose.pose(tm.variant, tm.t);
         float dz = tm.moved;
         float s = ZombieScale.of(e);
         float g = e instanceof Husk ? 1.0625F : 1.0F;
@@ -341,7 +359,7 @@ public final class RiseRender {
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static void own(RenderLivingEvent.Pre<?, ?> ev, LivingEntity e, RiseClient.Time tm, float pt) {
         HumanoidModel<?> m = (HumanoidModel<?>) ev.getRenderer().getModel();
-        RiseClient.Out o = RiseClient.pose(tm.variant, tm.t);
+        RisePose.Out o = RisePose.pose(tm.variant, tm.t);
         float dz = tm.moved;
         float yaw = Mth.rotLerp(pt, e.yBodyRotO, e.yBodyRot);
         VertexConsumer vc = ev.getMultiBufferSource().getBuffer(skinType(ev, e, yaw, pt));
