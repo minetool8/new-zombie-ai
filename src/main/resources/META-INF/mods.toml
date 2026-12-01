@@ -1,44 +1,38 @@
 modLoader="javafml"
 loaderVersion="[47,)"
-license="MIT"
+license="All Rights Reserved"
 
 [[mods]]
-modId="zombieai"
-version="1.0.0"
-displayName="Zombie AI Overhaul"
-# Mod works server-side; clients with the mod additionally see the size scaling.
-displayTest="IGNORE_ALL_VERSION"
-description='''
-Zombies and Husks are blind (1 block) and work by hearing: voice chat, gunshots, speakers/radios and
-footsteps, ranked by priority. Randomized speed/health and size.
-'''
+modId="revive"
+version="0.1.0"
+displayName="Revive"
+authors="Revive team"
+description='''Downed state, revival, carrying, ragdoll death and persistent corpses for zombie survival packs.'''
 
-[[dependencies.zombieai]]
+[[dependencies.revive]]
     modId="forge"
     mandatory=true
     versionRange="[47,)"
     ordering="NONE"
     side="BOTH"
 
-[[dependencies.zombieai]]
+[[dependencies.revive]]
     modId="minecraft"
     mandatory=true
     versionRange="[1.20.1,1.21)"
     ordering="NONE"
     side="BOTH"
 
-# Optional: without Simple Voice Chat the mod still works, just without hearing.
-[[dependencies.zombieai]]
-    modId="voicechat"
+[[dependencies.revive]]
+    modId="pixelgore"
     mandatory=false
-    versionRange="[2.4.0,)"
-    ordering="AFTER"
-    side="SERVER"
-
-# Optional: our bigger hand models for the ConquestReforged bottles must load AFTER its own models.
-[[dependencies.zombieai]]
-    modId="conquest"
-    mandatory=false
-    versionRange="[0,)"
+    versionRange="[1.4,)"
     ordering="AFTER"
     side="BOTH"
+
+[[dependencies.revive]]
+    modId="entity_model_features"
+    mandatory=false
+    versionRange="[3.0,)"
+    ordering="AFTER"
+    side="CLIENT"
