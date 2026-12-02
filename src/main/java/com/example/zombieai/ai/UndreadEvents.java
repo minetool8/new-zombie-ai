@@ -402,6 +402,17 @@ public final class UndreadEvents {
         srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 2, () -> spawnRevived(level, srv, zt, fx, fy, fz, fyaw, fbody, ffull, flow, fvar)));
     }
 
+    /**
+     * /zombieai test getup1..4: a zombie that does one of the four get-ups at once (0 normal, 1 stomach, 2 broken legs on
+     * the back, 3 broken legs on the stomach). Through the very same code a real Undread zombie rises with.
+     */
+    public static boolean testGetUp(ServerLevel level, Mob zombie, float yaw, int variant) {
+        CompoundTag zt = new CompoundTag();
+        if (!zombie.save(zt)) return false;
+        spawnRevived(level, level.getServer(), zt, zombie.getX(), zombie.getY(), zombie.getZ(), yaw, null, 0, -1, variant);
+        return true;
+    }
+
     private static void spawnRevived(ServerLevel level, net.minecraft.server.MinecraftServer srv, CompoundTag zt, double x, double y, double z,
                                      float yaw, CompoundTag bodyTag, int full, int low, int variant) {
         Entity ent = EntityType.create(zt, level).orElse(null);

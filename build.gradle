@@ -1,33 +1,62 @@
 plugins {
-    id 'java'
+    id 'eclipse'
+    id 'idea'
+    id 'maven-publish'
     id 'net.minecraftforge.gradle' version '[6.0,6.2)'
 }
 
-version = '0.1.0'
-group = 'dev.revive'
-base { archivesName = 'revive-1.20.1' }
+version = mod_version
+group = 'com.example.zombieai'
+base { archivesName = 'zombieai' }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 minecraft {
-    mappings channel: 'official', version: '1.20.1'
+    mappings channel: 'official', version: minecraft_version
+    accessTransformer = file('src/main/resources/META-INF/accesstransformer.cfg')
+
     runs {
         configureEach {
             workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
             property 'forge.logging.console.level', 'debug'
-            mods { revive { source sourceSets.main } }
+            mods {
+                zombieai {
+                    source sourceSets.main
+                }
+            }
         }
-        client { }
+        client {}
         server { args '--nogui' }
     }
 }
 
-repositories { }
-
-dependencies {
-    minecraft 'net.minecraftforge:forge:1.20.1-47.3.0'
-    // Compile-time only: EMF's animation hook (Fresh Animations support). Not bundled; used only when EMF is installed.
-    compileOnly files('libs/entity_model_features-3_3_12-1_20_1-forge.jar', 'libs/entity_texture_features-7_2_7-1_20_1-forge.jar')
+repositories {
+    maven {
+        name = 'Henkel (Simple Voice Chat API)'
+        url = 'https://maven.maxhenkel.de/repository/public'
+    }
 }
 
-tasks.named('jar') { finalizedBy 'reobfJar' }
+dependencies {
+    minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+
+    // Compile-only: the real voicechat mod provides these classes at runtime.
+    // For testing, drop the Simple Voice Chat Forge 1.20.1 jar into run/mods/.
+    compileOnly "de.maxhenkel.voicechat:voicechat-api:${voicechat_api_version}"
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('jar', Jar).configure {
+    manifest {
+        attributes([
+            'Specification-Title'  : 'zombieai',
+            'Implementation-Title' : 'zombieai',
+            'Implementation-Version': project.version
+        ])
+    }
+    finalizedBy 'reobfJar'
+}

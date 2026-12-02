@@ -35,6 +35,7 @@ public final class HeadStagger {
     private static final class State {
         long start, end;
         boolean fall, pushed;
+        int variant = RiseMath.HEADSHOT_FALL;
         float yaw;
         double kx, kz;
     }
@@ -76,10 +77,30 @@ public final class HeadStagger {
     private static void trigger(Mob mob, HitReaction.Hit hit) {
         if (!canReact(mob)) return;
         boolean fall = mob.getRandom().nextDouble() < ZombieAIConfig.HEAD_FALL_CHANCE.get();
+        HitDirection dir = HitDirection.of(hit);   // from the right / left / behind, or DEFAULT (front / not sure)
+        begin(mob, hit, dir, fall);
+    }
 
+    /**
+     * /zombieai test ...: plays one headshot reaction on a zombie whatever the conditions (no real hit needed).
+     * Started a few ticks later so the clients are already tracking a zombie that has just been spawned.
+     */
+    public static void test(Mob mob, HitDirection dir, boolean fall) {
+        double dF = dir == HitDirection.FROM_BEHIND ? 1.0 : dir == HitDirection.DEFAULT ? -1.0 : 0.0;   // the way the shot travels
+        double dR = dir == HitDirection.FROM_LEFT ? 1.0 : dir == HitDirection.FROM_RIGHT ? -1.0 : 0.0;
+        HitReaction.Hit hit = new HitReaction.Hit(0.9, dF, dR, 0.0);
+        net.minecraft.server.MinecraftServer srv = mob.getServer();
+        if (srv == null) return;
+        srv.tell(new net.minecraft.server.TickTask(srv.getTickCount() + 5, () -> {
+            if (mob.isAlive()) begin(mob, hit, dir, fall);
+        }));
+    }
+
+    private static void begin(Mob mob, HitReaction.Hit hit, HitDirection dir, boolean fall) {
         State st = new State();
         st.start = mob.level().getGameTime();
-        st.end = st.start + (fall ? RiseMath.total(RiseMath.HEADSHOT_FALL) : STAGGER_TICKS - 2);
+        st.variant = dir.fallVariant();
+        st.end = st.start + (fall ? RiseMath.total(st.variant) : STAGGER_TICKS - 2);
         st.fall = fall;
         st.yaw = mob.yBodyRot;
 
@@ -97,10 +118,10 @@ public final class HeadStagger {
 
         if (fall) {
             ZombieNet.CHANNEL.send(net.minecraftforge.network.PacketDistributor.TRACKING_ENTITY.with(() -> mob),
-                    new RisePacket(mob.getId(), RiseMath.total(RiseMath.HEADSHOT_FALL), RiseMath.HEADSHOT_FALL));
+                    new RisePacket(mob.getId(), RiseMath.total(st.variant), st.variant));
         } else {
             ZombieNet.sendToTracking(mob, new HitReactPacket(mob.getId(), HitReactPacket.KIND_STAGGER,
-                    (float) Math.max(-1.0, Math.min(1.0, hit.dR())), (float) hit.dF(), 0.0F));
+                    (float) Math.max(-1.0, Math.min(1.0, hit.dR())), (float) hit.dF(), (float) dir.ordinal()));   // twistBack = which variation
         }
     }
 
@@ -145,7 +166,7 @@ public final class HeadStagger {
             } catch (UnsupportedOperationException ex) {
                 // not cancelable here: the zombie keeps ticking, so the ordinary hitbox stays (move() would re-centre it)
             }
-            if (held) BodyBox.apply(mob, RiseMath.HEADSHOT_FALL, (float) age, 0.0F);
+            if (held) BodyBox.apply(mob, st.variant, (float) age, 0.0F);
         }
     }
 }

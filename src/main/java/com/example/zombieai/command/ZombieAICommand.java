@@ -57,7 +57,22 @@ public final class ZombieAICommand {
                         .executes(ctx -> bottleInfo(ctx.getSource())))
                 .then(Commands.literal("test")
                         .requires(ZombieAICommand::canConfigure)
-                        .then(Commands.literal("undread").executes(ctx -> testUndread(ctx.getSource()))))
+                        .executes(ctx -> testHelp(ctx.getSource()))
+                        .then(Commands.literal("undread").executes(ctx -> testUndread(ctx.getSource())))
+                        .then(Commands.literal("scream").executes(ctx -> testScream(ctx.getSource(), false)))
+                        .then(Commands.literal("screamcall").executes(ctx -> testScream(ctx.getSource(), true)))
+                        .then(Commands.literal("getup1").executes(ctx -> testAnim(ctx.getSource(), "getup1")))
+                        .then(Commands.literal("getup2").executes(ctx -> testAnim(ctx.getSource(), "getup2")))
+                        .then(Commands.literal("getup3").executes(ctx -> testAnim(ctx.getSource(), "getup3")))
+                        .then(Commands.literal("getup4").executes(ctx -> testAnim(ctx.getSource(), "getup4")))
+                        .then(Commands.literal("var1stagger").executes(ctx -> testAnim(ctx.getSource(), "var1stagger")))
+                        .then(Commands.literal("var2stagger").executes(ctx -> testAnim(ctx.getSource(), "var2stagger")))
+                        .then(Commands.literal("var3stagger").executes(ctx -> testAnim(ctx.getSource(), "var3stagger")))
+                        .then(Commands.literal("var4stagger").executes(ctx -> testAnim(ctx.getSource(), "var4stagger")))
+                        .then(Commands.literal("var1fall").executes(ctx -> testAnim(ctx.getSource(), "var1fall")))
+                        .then(Commands.literal("var2fall").executes(ctx -> testAnim(ctx.getSource(), "var2fall")))
+                        .then(Commands.literal("var3fall").executes(ctx -> testAnim(ctx.getSource(), "var3fall")))
+                        .then(Commands.literal("var4fall").executes(ctx -> testAnim(ctx.getSource(), "var4fall"))))
                 .then(Commands.literal("testhit")
                         .requires(ZombieAICommand::canConfigure)
                         .then(Commands.literal("head").executes(ctx -> testHit(ctx.getSource(), 0.90, -1.0, 0.0, 0.0)))
@@ -167,6 +182,64 @@ public final class ZombieAICommand {
         level.addFreshEntity(z);
         HitReaction.apply(z, h, dF, dR, lateral, 6.0F);
         src.sendSuccess(() -> Component.literal("Test zombie spawned and hit."), false);
+        return 1;
+    }
+
+    private static final String TEST_HELP = "/zombieai test <name>: getup1 (normal, on the back), getup2 (on the stomach), "
+            + "getup3 (broken legs, back), getup4 (broken legs, stomach); var1stagger..var4stagger and var1fall..var4fall "
+            + "(var1 = shot from the front = the default, var2 = from its right, var3 = from its left, var4 = from behind); "
+            + "scream, screamcall (the scream calls the zombies around), undread.";
+
+    private static int testHelp(CommandSourceStack src) {
+        src.sendSuccess(() -> Component.literal(TEST_HELP), false);
+        return 1;
+    }
+
+    /**
+     * /zombieai test getup1..4 | var1stagger..var4stagger | var1fall..var4fall: spawns a (fire-resistant) zombie 4 blocks in
+     * front of you, facing you, that does that animation. The stagger / fall start a moment after it appears.
+     */
+    private static int testAnim(CommandSourceStack src, String name) throws CommandSyntaxException {
+        ServerPlayer player = src.getPlayerOrException();
+        ServerLevel level = player.serverLevel();
+        net.minecraft.world.entity.monster.Zombie z = net.minecraft.world.entity.EntityType.ZOMBIE.create(level);
+        if (z == null) {
+            src.sendFailure(Component.literal("Could not create a zombie."));
+            return 0;
+        }
+        net.minecraft.world.phys.Vec3 look = player.getLookAngle();
+        double len = Math.max(1.0E-4, Math.sqrt(look.x * look.x + look.z * look.z));
+        double fx = look.x / len, fz = look.z / len;
+        boolean placed = false;
+        for (double d = 4.0; d >= 0.0 && !placed; d -= 1.0) {
+            z.moveTo(player.getX() + fx * d, player.getY(), player.getZ() + fz * d);
+            placed = level.noCollision(z);
+        }
+        float yaw = (float) (net.minecraft.util.Mth.atan2(player.getZ() - z.getZ(), player.getX() - z.getX())
+                * 57.2957795) - 90.0F;
+        z.setYRot(yaw);
+        z.setYHeadRot(yaw);
+        z.yBodyRot = yaw;
+        z.setPersistenceRequired();
+        z.addEffect(new net.minecraft.world.effect.MobEffectInstance(
+                net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE, 20 * 60 * 5, 0, false, false));
+
+        if (name.startsWith("getup")) {
+            int variant = Integer.parseInt(name.substring(5)) - 1;   // getup1 = 0 ... getup4 = 3
+            if (!UndreadEvents.testGetUp(level, z, yaw, variant)) {
+                src.sendFailure(Component.literal("Could not start the get-up."));
+                return 0;
+            }
+        } else {
+            boolean fall = name.endsWith("fall");
+            int v = Integer.parseInt(name.substring(3, 4));   // var1..var4
+            com.example.zombieai.ai.HitDirection dir = v == 2 ? com.example.zombieai.ai.HitDirection.FROM_RIGHT
+                    : v == 3 ? com.example.zombieai.ai.HitDirection.FROM_LEFT
+                    : v == 4 ? com.example.zombieai.ai.HitDirection.FROM_BEHIND : com.example.zombieai.ai.HitDirection.DEFAULT;
+            level.addFreshEntity(z);   // the mod's goals are installed when it joins the level
+            com.example.zombieai.ai.HeadStagger.test(z, dir, fall);
+        }
+        src.sendSuccess(() -> Component.literal("Test zombie spawned: " + name + "."), false);
         return 1;
     }
 

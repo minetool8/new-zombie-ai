@@ -17,9 +17,30 @@ public final class RisePose {
     /** Pose, meters / degrees, L frame. Index 0 = right side, 1 = left side. */
     public static final class Out {
         public float hipY, hipZ, torso, head, headYaw, headRoll, neckY, neckZ;
+        /** Whole-body roll about the forward axis, degrees: > 0 leans to its left, < 0 to its right (-90 = lying on its right side). */
+        public float roll;
         public final float[] armRoll = new float[2];
         public final float[] leg = new float[2], arm = new float[2], armSplay = new float[2], legSplay = new float[2];
         public final float[] shoulderY = new float[2], shoulderZ = new float[2];
+    }
+
+    // ------------------------------------------------------------------------------------------ whole-body roll
+    public static final float PIVOT_X = 0.25F, ROLL_LIFT = 0.08F;
+
+    /** The roll pivots about the feet at first and about the lower edge of the body once it is on its side. */
+    private static float pivot(float roll) { return PIVOT_X * c01(Math.abs(roll) / 25.0F) * Math.signum(-roll); }
+
+    /** Where a point (x right, y up in the L frame) goes when the whole body rolls. */
+    public static float rollX(float x, float y, float roll) {
+        if (roll == 0.0F) return x;
+        float p = pivot(roll), r = rad(roll);
+        return p + (x - p) * Mth.cos(r) - y * Mth.sin(r);
+    }
+
+    public static float rollY(float x, float y, float roll) {
+        if (roll == 0.0F) return y;
+        float p = pivot(roll), r = rad(roll);
+        return (x - p) * Mth.sin(r) + y * Mth.cos(r) + ROLL_LIFT * Math.abs(Mth.sin(r));
     }
 
     // ------------------------------------------------------------------------------------------ helpers
@@ -72,6 +93,9 @@ public final class RisePose {
             case 2: o = brokenBack(t); break;
             case 3: o = brokenStomach(t); break;
             case 4: o = fallRecover(t); break;
+            case 5: o = sideFall(t, 0); break;
+            case 6: o = sideFall(t, 1); break;
+            case 7: o = sideFall(t, 2); break;
             default: o = normal(t); break;
         }
         life(o, variant, t);
@@ -297,4 +321,72 @@ public final class RisePose {
         o.headRoll = 8.0F * Mth.sin(0.3F * t) * sm((t - 14.0F) / 8.0F);
         return o;
     }
+
+    // ------------------------------------------------------------------------------------------ variations 6-8: directional headshot falls
+    // The zombie loses its balance and goes down onto its RIGHT side, then rolls back up with a short, simple get-up.
+    //   kind 0: shot from its right  - head knocked to the left, upper body thrown off balance, one arm braces, one flails
+    //   kind 1: shot from its left   - head knocked to the right, torso reacts slightly, it is pushed over at once
+    //   kind 2: shot from behind     - head snaps forward and creeps back, upper body jerks forward, arms thrown forward
+
+    /** {fall starts, fall ends, get-up starts, get-up ends, sway at the impact, sway at the start of the fall} */
+    private static float[] sideTimes(int kind) {
+        switch (kind) {
+            case 0: return new float[]{7.0F, 24.0F, 58.0F, 114.0F, 7.0F, -7.0F};
+            case 1: return new float[]{4.0F, 19.0F, 52.0F, 108.0F, -3.0F, -8.0F};
+            default: return new float[]{9.0F, 26.0F, 60.0F, 116.0F, 0.0F, -4.0F};
+        }
+    }
+
+    /** Body roll of the side fall: impact sway, the topple (gathers speed, small bounce), lying, then back up. */
+    private static float sidePhi(float t, int kind) {
+        float[] k = sideTimes(kind);
+        float pre = k(t, 0, 0, 3.0F, k[4], k[0], k[5]);
+        float fu = c01((t - k[0]) / (k[1] - k[0]));
+        float phi = pre + (-90.0F - k[5]) * fu * fu + 4.0F * Mth.sin(Mth.PI * c01((t - k[1]) / 9.0F));
+        return phi * (1.0F - sm((t - k[2]) / (k[3] - k[2])));
+    }
+
+    private static Out sideFall(float t, int kind) {
+        float[] k = sideTimes(kind);
+        float tf0 = k[0], tf1 = k[1], tg0 = k[2], tg1 = k[3];
+        boolean back = kind == 2;
+        Out o = new Out();
+        float fu = c01((t - tf0) / (tf1 - tf0));
+        float lying = sm((t - tf1) / 6.0F) * (1.0F - sm((t - tg0) / 10.0F));
+        float up = c01((t - tg0) / (tg1 - tg0));
+        o.roll = sidePhi(t, kind);
+
+        o.hipY = LEG;
+        o.hipZ = 0.0F;
+        for (int i = 0; i < 2; i++) {
+            float lift = (i == 1 ? -26.0F : -10.0F) * Mth.sin(Mth.PI * c01((t - tf0) / 20.0F));   // legs kick as it topples
+            float curl = -18.0F * Mth.sin(Mth.PI * up);                                           // and gather for the get-up
+            o.leg[i] = lift + curl + 3.0F * Mth.sin(0.6F * t + 1.4F * i) * lying;
+            o.legSplay[i] = (i == 0 ? 1.0F : -1.0F) * 6.0F * fu * (1.0F - sm((t - tg0) / 20.0F));
+        }
+        float jerk = back ? -16.0F * (float) Math.exp(-sq((t - 3.0F) / 4.0F)) - 6.0F * fu * (1.0F - sm((t - tg0) / 12.0F))
+                          : 3.0F * (float) Math.exp(-sq((t - 3.0F) / 3.0F));
+        o.torso = jerk - 24.0F * Mth.sin(Mth.PI * up);   // forward over the arms when it pushes itself up
+        chain(o);
+
+        float[] peak = kind == 0 ? new float[]{118.0F, 165.0F} : kind == 1 ? new float[]{150.0F, 128.0F} : new float[]{140.0F, 150.0F};
+        float flutter = sm(t / 3.0F) * (1.0F - sm((t - tf1 - 6.0F) / 10.0F));
+        for (int i = 0; i < 2; i++) {
+            float out = i == 0 ? 1.0F : -1.0F;
+            float ta = t - 2.0F * i;                                                              // never in step
+            o.arm[i] = k(ta, 0, 80, tf0, peak[i], tf1, 100, tg0, 100, tg0 + 18.0F, 62, tg1, 70, tg1 + 14.0F, 80)
+                    + 6.0F * Mth.sin(0.9F * t + i * 2.3F) * flutter;
+            o.armSplay[i] = -out * 18.0F * sm(t / 5.0F) * (1.0F - sm((t - tf1) / 14.0F)) * (kind == 0 && i == 1 ? 1.3F : 1.0F);
+        }
+
+        // head: knocked by the impact, then it trails the body (a little late) and settles once upright
+        float hp = back ? k(t, 0, 0, 2.5F, -34, 14, -26, 40, -10, tg1 + 6.0F, 0) : k(t, 0, 0, 2.5F, 18, 12, 8, 30, 0);
+        o.head = hp;
+        float knock = kind == 2 ? 6.0F * Mth.sin(0.4F * t) * (1.0F - sm((t - 30.0F) / 20.0F))
+                : (kind == 0 ? 1.0F : -1.0F) * k(t, 0, 0, 2.5F, 34, 12, 22, 30, 8, 50, 0);
+        o.headRoll = knock + 0.85F * (sidePhi(t - 9.0F, kind) - sidePhi(t, kind));
+        return o;
+    }
+
+    private static float sq(float v) { return v * v; }
 }

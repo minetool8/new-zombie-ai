@@ -26,8 +26,9 @@ public final class HitReaction {
     private HitReaction() {}
 
     /** Where a hit landed, relative to the zombie. */
-    public record Hit(double h, double dF, double dR, double lateral, int zone) {
-        public Hit(double h, double dF, double dR, double lateral) { this(h, dF, dR, lateral, -1); }
+    /** @param conf how reliably the horizontal direction (dF, dR) is known: 0 = not at all, 1 = a real flight / attack direction */
+    public record Hit(double h, double dF, double dR, double lateral, int zone, double conf) {
+        public Hit(double h, double dF, double dR, double lateral) { this(h, dF, dR, lateral, -1, 1.0); }
 
         /** True when the hit was on the head: the animated head when the body is falling / getting up, else the top of the hitbox. */
         public boolean head(Mob mob) {
@@ -56,6 +57,7 @@ public final class HitReaction {
         int zone = -1;
         Vec3 hit;
         Vec3 dir;
+        double conf = 1.0;   // how reliable the horizontal direction is
         if (projectile) {
             Projectile proj = (Projectile) direct;
             Vec3 v = proj.getDeltaMovement();
@@ -68,6 +70,7 @@ public final class HitReaction {
                 dir = mid.subtract(eye).normalize();
             } else {
                 dir = mob.getLookAngle();
+                conf = 0.0;   // a made-up direction: nobody knows where it came from
             }
             // Fast bullets (TACZ) report a position that can be many blocks before the target when the hit is handled,
             // so the whole line of flight is traced, not just a block or two around the reported position.
@@ -90,7 +93,7 @@ public final class HitReaction {
             hit = box.inflate(0.05).clip(eye, eye.add(look.scale(8.0))).orElse(null);
             Vec3 flat = mob.position().subtract(attacker.position());
             dir = new Vec3(flat.x, 0.0, flat.z);
-            if (dir.lengthSqr() < 1.0E-6) dir = new Vec3(look.x, 0.0, look.z);
+            if (dir.lengthSqr() < 1.0E-6) { dir = new Vec3(look.x, 0.0, look.z); conf = 0.0; }
             if (hit == null) {
                 // The ray missed (area attack, sweep) or the attacker's eye is inside the box.
                 hit = box.contains(eye) ? eye : new Vec3(mob.getX(), mob.getY() + mob.getBbHeight() * 0.6, mob.getZ());
@@ -107,7 +110,10 @@ public final class HitReaction {
         double fx = dir.x;
         double fz = dir.z;
         double len = Math.sqrt(fx * fx + fz * fz);
+        double dl = dir.length();
+        if (dl > 1.0E-6) conf = Math.min(conf, len / dl);   // a near-vertical shot has no reliable horizontal direction
         if (len < 1.0E-6) {
+            conf = 0.0;
             fx = 0.0;
             fz = 0.0;
         } else {
@@ -120,7 +126,7 @@ public final class HitReaction {
         double dF = fx * forwardX + fz * forwardZ;                    // < 0: the hit travels toward its back (shot from the front)
         double dR = fx * rightX + fz * rightZ;
         double lateral = (hit.x - mob.getX()) * rightX + (hit.z - mob.getZ()) * rightZ;   // > 0: right side was hit
-        return new Hit(h, dF, dR, lateral, zone);
+        return new Hit(h, dF, dR, lateral, zone, conf);
     }
 
     /** Plays the knock animation for a located hit (head / shoulders / torso). Legs: nothing. */

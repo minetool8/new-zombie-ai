@@ -122,7 +122,7 @@ public final class BodyBox {
      */
     public static Body of(Mob mob, int variant, float t, float moved) {
         RisePose.Out o = RisePose.pose(variant, t);
-        float dz = variant == RiseMath.HEADSHOT_FALL ? 0.0F : moved;
+        float dz = RiseMath.isFall(variant) ? 0.0F : moved;
         float sg = scaleOf(mob);
         double rad = Math.toRadians(mob.yBodyRot);
         double fx = -Math.sin(rad), fz = Math.cos(rad);        // the way it faces
@@ -131,8 +131,11 @@ public final class BodyBox {
 
         Body b = new Body();
         // L frame (x right, y up, z back) -> world
-        java.util.function.BiFunction<double[], Double, Vec3> w = (p, unused) -> new Vec3(
-                ox + sg * (p[0] * rx - p[2] * fx), oy + sg * p[1], oz + sg * (p[0] * rz - p[2] * fz));
+        final float roll = o.roll;
+        java.util.function.BiFunction<double[], Double, Vec3> w = (p, unused) -> {
+            double px = RisePose.rollX((float) p[0], (float) p[1], roll), py = RisePose.rollY((float) p[0], (float) p[1], roll);
+            return new Vec3(ox + sg * (px * rx - p[2] * fx), oy + sg * py, oz + sg * (px * rz - p[2] * fz));
+        };
 
         double[] hipC = {0.0, o.hipY, o.hipZ + dz};
         double[] neck = {0.0, o.neckY, o.neckZ + dz};

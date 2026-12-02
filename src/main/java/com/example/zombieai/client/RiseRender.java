@@ -48,7 +48,8 @@ public final class RiseRender {
     private static boolean active, called;
     private static float curG = 1.0F;
     private static float curW = 1.0F;   // 1 = the pose replaces the live one, less = blended with it
-    private static final float[][] TARGET = new float[7][7];   // joint x, y, z, angle, splay, roll, own yaw (L frame)
+    private static final float[][] TARGET = new float[7][8];   // joint x, y, z, angle, splay, roll, own yaw, whole-body roll (L frame)
+    private static float curRoll;   // whole-body roll of the pose being drawn (a fall onto the side)
     private static java.lang.reflect.Field[] partFields;
     private static final ModelPart[] ORIG = new ModelPart[7];
 
@@ -88,7 +89,7 @@ public final class RiseRender {
             saved[0] = o.x; saved[1] = o.y; saved[2] = o.z; saved[3] = o.xRot; saved[4] = o.yRot; saved[5] = o.zRot;
             float[] q = TARGET[idx];
             // rotation in the entity frame -> the model frame (x and y flipped), then to the part's z-y-x angles
-            Matrix4f r = new Matrix4f().rotateY(rad(q[4])).rotateZ(rad(q[5])).rotateX(rad(q[3])).rotateY(rad(q[6]));
+            Matrix4f r = new Matrix4f().rotateZ(rad(q[7])).rotateY(rad(q[4])).rotateZ(rad(q[5])).rotateX(rad(q[3])).rotateY(rad(q[6]));
             Matrix4f f = new Matrix4f().scale(-1.0F, -1.0F, 1.0F);
             Matrix4f m = f.mul(r, new Matrix4f()).mul(f);
             float sb = Mth.clamp(-m.m02(), -1.0F, 1.0F);
@@ -158,7 +159,9 @@ public final class RiseRender {
 
     private static void joint(int i, float x, float y, float z, float a, float splay, float roll, float yaw) {
         float[] t = TARGET[i];
-        t[0] = x; t[1] = y; t[2] = z; t[3] = a; t[4] = splay; t[5] = roll; t[6] = yaw;
+        float br = curRoll;
+        if (br != 0.0F) { float nx = RisePose.rollX(x, y, br), ny = RisePose.rollY(x, y, br); x = nx; y = ny; }
+        t[0] = x; t[1] = y; t[2] = z; t[3] = a; t[4] = splay; t[5] = roll; t[6] = yaw; t[7] = br;
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -175,7 +178,7 @@ public final class RiseRender {
         if (tm != null) {
             o = RisePose.pose(tm.variant, tm.t);
             // the crawling get-ups really move forward; the headshot fall is drawn where the zombie is (it was pushed back by the hit)
-            dz = tm.variant == RiseMath.HEADSHOT_FALL ? 0.0F : tm.moved;
+            dz = RiseMath.isFall(tm.variant) ? 0.0F : tm.moved;
         } else {
             ReactClient.Result rr = ReactClient.pose(e, pt);   // scream / headshot stagger: standing poses, blended with the live pose
             if (rr == null) return;
@@ -183,6 +186,7 @@ public final class RiseRender {
             curW = rr.weight;
         }
 
+        curRoll = o.roll;
         if (partMode && ev.getRenderer().getModel() instanceof HumanoidModel<?> hm) {
             curG = e instanceof Husk ? 1.0625F : 1.0F;
             joint(0, 0.119F, o.hipY, o.hipZ + dz, o.leg[0], o.legSplay[0], 0, 0);
@@ -214,6 +218,12 @@ public final class RiseRender {
         pushed = true;
         ps.mulPose(Axis.YP.rotationDegrees(yawNow));
         ps.translate(0.0F, 0.13F * lying, -0.9F * sin);
+        if (o.roll != 0.0F) {   // a fall onto the side: about the lower edge of the body
+            float px = RisePose.PIVOT_X * Mth.clamp(Math.abs(o.roll) / 25.0F, 0.0F, 1.0F) * Math.signum(-o.roll);
+            ps.translate(px, RisePose.ROLL_LIFT * Math.abs(Mth.sin(rad(o.roll))), 0.0F);
+            ps.mulPose(Axis.ZP.rotationDegrees(o.roll));
+            ps.translate(-px, 0.0F, 0.0F);
+        }
         ps.mulPose(Axis.XP.rotationDegrees(a));
         ps.mulPose(Axis.ZP.rotationDegrees(2.5F * lying * spasm * Mth.sin(t * 1.7F) + 1.5F * lying * Mth.sin(t * 0.43F)));
         ps.mulPose(Axis.YP.rotationDegrees(-yawNow));

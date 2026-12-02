@@ -27,7 +27,7 @@ public final class RiseClient {
         if (mc.level == null) return;
         Rise r = new Rise();
         r.start = mc.level.getGameTime();
-        r.variant = Mth.clamp(p.variant, 0, 4);
+        r.variant = Mth.clamp(p.variant, 0, 7);
         r.total = RiseMath.total(r.variant);
         var e = mc.level.getEntity(p.entityId);
         if (e != null) { r.x = e.getX(); r.z = e.getZ(); }
@@ -45,7 +45,7 @@ public final class RiseClient {
     public static Time time(LivingEntity e, float partial) {
         Rise r = MAP.get(e.getId());
         if (r == null) return null;
-        if (r.variant == RiseMath.HEADSHOT_FALL && e.isDeadOrDying()) { MAP.remove(e.getId()); return null; }
+        if (RiseMath.isFall(r.variant) && e.isDeadOrDying()) { MAP.remove(e.getId()); return null; }
         float t = (e.level().getGameTime() - r.start) + partial;
         if (t >= r.total) {
             boolean hold = RiseMath.broken(r.variant) && e.getPose() != Pose.SWIMMING && t < r.total + 100;

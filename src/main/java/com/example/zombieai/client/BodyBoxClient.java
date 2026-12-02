@@ -35,7 +35,7 @@ public final class BodyBoxClient {
         for (Entity e : mc.level.entitiesForRendering()) {
             if (!(e instanceof Mob mob) || !ZombieScale.applies(mob)) continue;
             RiseClient.Time tm = RiseClient.time(mob, 0.0F);
-            boolean on = tm != null && !(tm.variant == RiseMath.HEADSHOT_FALL && tm.t < FALL_KNOCK_TICKS) && !mob.isDeadOrDying();
+            boolean on = tm != null && !(RiseMath.isFall(tm.variant) && tm.t < FALL_KNOCK_TICKS) && !mob.isDeadOrDying();
             if (on) {
                 BodyBox.apply(mob, tm.variant, tm.t, tm.moved);
                 BOXED.add(mob);

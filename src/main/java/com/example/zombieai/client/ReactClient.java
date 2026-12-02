@@ -59,7 +59,8 @@ public final class ReactClient {
             r.weight = sm(t / 6.0F) * (1.0F - sm((t - (total - 8.0F)) / 8.0F));
         } else if (s.kind == HitReactPacket.KIND_STAGGER) {
             if (t >= STAGGER_TICKS) { MAP.remove(e.getId()); return null; }
-            r.out = stagger(t, s.a, s.b);
+            int var = Math.round(s.c);   // 0 default, 1 shot from the right, 2 from the left, 3 from behind
+            r.out = var >= 1 && var <= 3 ? staggerDir(t, var) : stagger(t, s.a, s.b);
             r.weight = sm(t / 2.5F) * (1.0F - sm((t - (STAGGER_TICKS - 8.0F)) / 8.0F));
         } else {
             return null;
@@ -104,6 +105,44 @@ public final class ReactClient {
         o.head = head - 8.0F * bump(t, s1 + 4.0F, 3.0F) - 8.0F * bump(t, s2 + 4.0F, 3.0F) + 3.0F * Mth.sin(1.1F * t) * env;
         o.headYaw = 0.0F;                                                  // the zombie must not turn: only the head tilts up
         o.headRoll = 6.0F * Mth.sin(0.37F * t) * env;
+        return o;
+    }
+
+    // ------------------------------------------------------------------------------------------ directional headshot staggers
+    /**
+     * The headshot stagger by direction (the default one, from the front, is {@link #stagger}):
+     * 1 shot from the right: the head is knocked to the left, the upper body is thrown off balance and swings back past upright;
+     * 2 shot from the left: the head is knocked to the right, the torso reacts slightly;
+     * 3 shot from behind: the head snaps forward and creeps back, the upper body jerks forward, the arms are thrown forward.
+     * Roll: > 0 leans to the zombie's left.
+     */
+    private static RisePose.Out staggerDir(float t, int var) {
+        float T = STAGGER_TICKS;
+        float fin = 1.0F - sm((t - 30.0F) / 14.0F);
+        float dec = (float) Math.exp(-Math.max(0.0F, t - 3.0F) / 14.0F);
+        float sgn = var == 1 ? 1.0F : -1.0F;                              // toward the side the head is knocked to (left = +)
+        RisePose.Out o = base();
+        if (var == 3) {
+            o.torso = (-14.0F * bump(t, 3.0F, 3.0F) - 5.0F * Mth.sin(0.45F * (t - 3.0F)) * dec * sm((t - 3.0F) / 3.0F)) * fin;
+            o.head = RisePose.k(t, 0, 0, 2.5F, -36, 9, -30, 26, -12, T, 0);   // snaps forward, then slowly back
+            o.headRoll = 4.0F * Mth.sin(0.5F * t) * dec;
+        } else {
+            o.roll = sgn * (7.0F * bump(t, 3.0F, 3.0F) - 4.0F * bump(t, 12.0F, 5.0F) + 2.0F * Mth.sin(0.4F * (t - 6.0F)) * dec * sm((t - 6.0F) / 4.0F)) * fin;
+            o.torso = (-3.0F * bump(t, 3.0F, 3.0F) + 3.0F * Mth.sin(0.45F * (t - 3.0F)) * dec * sm((t - 3.0F) / 3.0F)) * fin;
+            o.head = RisePose.k(t, 0, 0, 2.5F, 14, 10, 8, T, 0);
+            o.headRoll = sgn * RisePose.k(t, 0, 0, 2.5F, var == 1 ? 34 : 30, 10, 22, 26, 8, T, 0);   // knocked to the far side, then back
+            o.headYaw = -sgn * 7.0F * Mth.sin(0.35F * t) * dec;
+        }
+        RisePose.chain(o);
+        for (int i = 0; i < 2; i++) {
+            float out = i == 0 ? 1.0F : -1.0F;
+            float spread = sm(t / 3.0F) * (1.0F - sm((t - 14.0F) / 18.0F));
+            float side = var == 3 ? 0.0F : (out * sgn < 0.0F ? 1.0F : 0.0F);   // the arm on the side it tips toward reaches out to catch itself
+            float flail = Mth.sin(0.5F * t + i * Mth.PI) * 16.0F * dec * sm((t - 3.0F) / 3.0F);
+            o.arm[i] = 80.0F - 14.0F * spread + flail + (var == 3 ? 34.0F * bump(t, 5.0F, 5.0F) : 22.0F * side * bump(t, 6.0F, 6.0F));
+            o.armSplay[i] = -out * (12.0F * spread + 8.0F * side * spread + 7.0F * Mth.sin(0.45F * t + i * 2.0F) * dec);
+            o.armRoll[i] = out * 3.0F * Mth.sin(0.6F * t + i) * dec;
+        }
         return o;
     }
 
